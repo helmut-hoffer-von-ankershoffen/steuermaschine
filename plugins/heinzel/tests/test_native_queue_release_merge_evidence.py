@@ -620,5 +620,5 @@ def test_the_arm_and_queue_why_name_the_bump(rt, gh, monkeypatch):  # noqa: F811
     gh.on("pr list", []).on("pr merge", "")
     queue_one(rt)
     assert tick(rt).exit_code == 0 and merges(gh) == [ARM]
-    assert f"auto-merge armed at {ARM.split()[-1][:8]} ({said})" in (statedir.root() / "queue.log").read_text()
+    assert f"auto-merge armed at {ARM.split()[-3][:8]} ({said})" in (statedir.root() / "queue.log").read_text()
     assert f"item 801: its checks still count: {said}" in invoke(rt, ["queue", "why"]).stdout

@@ -1,14 +1,14 @@
 """The net under the bead schema: on every queue tick, `sm work lint --errors --since DATE --fix` on the tracker, and one
-recorded ALERT per bead created since DATE that still fails a rule, naming the bead and its fix command.
+recorded WARN for the beads created since DATE that still fail a rule.
 
 `sm work add` refuses an incomplete bead and the agent command guard refuses a raw `bd create`; this catches what
 still slips through (another tool, the Issues plugin's fallback, a human on a terminal). The mechanical repairs
 (`--fix`: label renames, type from kind, status from phase, due labels) are written in the same tick; what remains
-needs a person and is alarmed. Cheap: it reads the export of the tracker, and only when that has other content than at
-the last lint (without an export: when bd's `.beads/last-touched` changed). The tracker itself is asked only for a bead
-that needs a repair, with a short limit; when another program holds it, the alarms are recorded all the same and the
-repair waits for the next tick. The alarms are RECORDED (source "beadlint"), so bare `sm` shows them, `sm alarm ack
-lint:ID` silences one, and a bead that passes again drops its own.
+needs a person and is told, but wakes nobody. Cheap: it reads the export of the tracker, and only when that has other
+content than at the last lint (without an export: when bd's `.beads/last-touched` changed). The tracker itself is asked
+only for a bead that needs a repair, with a short limit; when another program holds it, the alarm is recorded all the same
+and the repair waits for the next tick. The alarm is RECORDED (source "beadlint"), so bare `sm` shows the line, and it goes
+when every bead passes.
 """
 
 from __future__ import annotations
@@ -21,7 +21,8 @@ from steuermaschine.engine import Refuse, Wait
 from ..coord_lib.base import tracker_dir
 
 SOURCE = "beadlint"
-KEY = "lint:"  # + the bead's short id
+KEY = "lint:beads"
+NAMED = 5  # this many beads are named in the alarm
 SEEN = "beadlint-seen"  # {"touched": the export's digest or bd's last-touched mark at the last lint, "since": DATE}
 REPAIR_SECONDS = 10.0  # for each answer of the tracker while the tick repairs a bead
 SINCE = "2026-11-29"  # the day the schema started; beads before it were swept by hand
@@ -43,23 +44,19 @@ def content(s: Any) -> str | None:
 
 
 def build(findings: list[Any]) -> list[dict[str, Any]]:
-    """One ALERT per failing bead: its rules, the first message and the first fix command."""
+    """One WARN for all failing beads: how many, the first few and the command that lists each with its fix. One line per
+    bead buried what does need someone now (110 of 135 alarms, 24 Dec 2026)."""
     from .rules import alarm
 
-    per: dict[str, list[Any]] = {}
-    for f in findings:
-        if f.level == "error":
-            per.setdefault(f.bead, []).append(f)
-    out = []
-    for bead, found in sorted(per.items()):
-        rules = ", ".join(sorted({f.rule for f in found}))
-        fix = next((f.fix for f in found if f.fix), f"sm work lint {bead}")
-        out.append(alarm("ALERT", KEY + bead, f"bead {bead} fails the bead schema ({rules}): {found[0].message}; fix: {fix}  (all: sm work lint {bead})"))
-    return out
+    beads = sorted({f.bead for f in findings if f.level == "error"})
+    if not beads:
+        return []
+    named = ", ".join(beads[:NAMED]) + (f" and {len(beads) - NAMED} more" if len(beads) > NAMED else "")
+    return [alarm("WARN", KEY, f"{len(beads)} bead{'s' * (len(beads) > 1)} without a field the tracker needs: {named}; sm work lint names each fix")]
 
 
 def record(rt: Any, now: float, since: str = SINCE, force: bool = False) -> dict[str, Any] | None:
-    """Lint and repair the beads created since `since`, record one alarm per bead still failing. Returns None when nothing
+    """Lint and repair the beads created since `since`, record one alarm for those still failing. Returns None when nothing
     changed since the last run, else {"alarms": [...], "fixed": [...]}, with "waiting": why a repair could not be written."""
     from ..queue_lib import stall
     from ..tasks_lib import fields

@@ -11,8 +11,8 @@ copies on its own. This module gives `sm work` that missing sync:
   `coord_tracker_push_minutes`. When a write or another push has the lock it does nothing; the next tick comes. The push holds the
   tracker itself, so the export is renewed right before it. `sm work sync` does the same by hand.
 - A write that meets a push says so once, waits at most LOCK_WAIT_SECONDS, then exit 75.
-- A push stamps this Mac's sync time in the tracker (`bd kv set sm.sync.<mac> <utc>`) first. Its commits carry the git identity
-  of the checkout the tracker lives in: GitHub can refuse a private address (GH007).
+- A push stamps this Mac's sync time in the tracker (`bd kv set sm.sync.<mac> <utc>`) first. Its commits name the
+  owner's noreply address: GitHub refuses a private one (GH007).
 - A tracker that stays on one Mac is an alarm (`stuck`, alarm_lib/trackersync.py): three failed pushes in a row, a conflict, or a
   write that has waited an hour. On 24 December 2026 GitHub refused every push for four hours, and sm showed bd's last line, a
   hint about something else.
@@ -45,6 +45,7 @@ from pathlib import Path
 from typing import Any
 
 from steuermaschine.engine import Refuse, Wait
+from steuermaschine.github.author import masked
 from steuermaschine.models import Model
 from steuermaschine.protocols import Busy
 
@@ -443,15 +444,13 @@ class TrackerSync:
         rc, text = self.bd("dolt", "push", "--remote", self.remote, "--no-adopt", timeout=300.0, env=self.identity())
         return Outcome(ok=rc == 0, text=text)
 
-    def identity(self) -> dict[str, str]:
-        """The author of the push's own commits: the git identity of the checkout the tracker lives in. bd runs git in a folder
-        of its own, where only the global one counts, and that can be an address GitHub refuses to publish."""
-        out: dict[str, str] = {}
-        for key, name in (("user.name", "NAME"), ("user.email", "EMAIL")):
-            done = self.commands.run(["git", "-C", self.root, "config", key], timeout=10)
-            if done.rc == 0 and (value := str(done.out or "").strip()):
-                out |= {f"GIT_AUTHOR_{name}": value, f"GIT_COMMITTER_{name}": value}
-        return out
+    @staticmethod
+    def identity() -> dict[str, str]:
+        """The author of the push's own commits: the owner's noreply address, as in every commit sm makes. bd runs git in a folder
+        of its own, where only this Mac's global address counts, and GitHub refuses a private one (GH007)."""
+        from ..queue_lib import hzlib
+
+        return dict(GIT_AUTHOR_NAME=hzlib.OWNER, GIT_AUTHOR_EMAIL=hzlib.OWNER_EMAIL, GIT_COMMITTER_NAME=hzlib.OWNER, GIT_COMMITTER_EMAIL=hzlib.OWNER_EMAIL)
 
     def stamp(self) -> None:
         """This Mac's sync time in the tracker itself, so every Mac's `sm status` sees it (one kv row per Mac)."""
@@ -472,7 +471,7 @@ class TrackerSync:
         if not self.wanted or not (state.failed >= FAILED_PUSHES or state.conflict or late):
             return None
         since = f"since {when(state.pushed_at, now)}" if state.pushed_at else "yet"
-        why, fix = reason(state.error, self.root) if state.error else ("the service's tick has not pushed", "sm work sync --now, then sm daemon tick")
+        why, fix = reason(state.error) if state.error else ("the service's tick has not pushed", "sm work sync --now, then sm daemon tick")
         if state.conflict:
             why, fix = f"this Mac and another one changed the same rows ({last_line(state.conflict)})", self.fix()
         return f"The tracker has not reached GitHub {since}: {why}. What was written since is only on this Mac", fix
@@ -582,7 +581,7 @@ class TrackerSync:
             if got.conflict:
                 raise self.conflict_refusal(got.text)
             if not got.ok:
-                raise Refuse(f"tracker sync: the {state.error.replace(': ', ' failed: ', 1)}", reason(state.error, self.root)[1])
+                raise Refuse(f"tracker sync: the {state.error.replace(': ', ' failed: ', 1)}", reason(state.error)[1])
             return Synced(mac=self.mac, pulled_at=state.pulled_at, pushed_at=state.pushed_at, waiting=0 if push else self.unsent(state))
 
     def view(self) -> SyncView:
@@ -616,8 +615,9 @@ def behind(text: str) -> bool:
 
 
 def cause(text: str) -> str:
-    """The line of a failed bd, dolt or git call that says why: what the server said, else the error; never the hints bd ends with."""
-    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    """The line of a failed bd, dolt or git call that says why: what the server said, else the error; never the hints bd ends with,
+    and no address in it."""
+    lines = [line.strip() for line in masked(text).splitlines() if line.strip()]
     for word in WHY_WORDS:
         for line in lines:
             if (at := line.lower().find(word)) >= 0:
@@ -625,11 +625,11 @@ def cause(text: str) -> str:
     return ([line for line in lines if not line.lower().startswith(("hint:", "done"))] or lines or ["no output"])[-1][:200]
 
 
-def reason(error: str, root: str) -> tuple[str, str]:
+def reason(error: str) -> tuple[str, str]:
     """A saved error in plain words, and what fixes it."""
     low = error.lower()
     if "gh007" in low:
-        return "GitHub refuses the private email address", f"git -C {root} config user.email NO-REPLY-ADDRESS (github.com/settings/emails shows yours), then sm work sync --now"
+        return "GitHub refuses the private email address", "sm work sync --now (it names the noreply address; a bd dolt push by hand does not)"
     if "could not resolve" in low or "unable to access" in low:
         return "GitHub cannot be reached", "sm work sync --now"
     if "timed out" in low:

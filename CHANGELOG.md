@@ -19,9 +19,12 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
   `sm work sync` pulls at once, and `sm work sync --now` pushes too.
 - A tracker that stays on one Mac is an alarm: after three failed pushes in a row, a conflict, or when a write has waited an hour. It
   names the reason in plain words and the fix, and goes away with the next push. GitHub had refused every push for four hours because
-  their commits carried a private address, and sm showed a hint of bd about something else. The pushes now carry the git identity of
-  the checkout the tracker lives in.
+  their commits carried a private address, and sm showed a hint of bd about something else. The pushes now name the
+  noreply address.
 - sm switches bd's usage reports to its maker off for every call it makes.
+- An alarm ends with its cause: one about a pull request goes when that leaves the queue, one about a failed build when a newer build is out.
+  Incomplete beads are one line, not one alarm each.
+- The build timer cuts no second candidate while the Publish of one still runs that somebody cut by hand in Core's own workflow.
 - `sm ship WORKTREE --fixes-main`, for the change that makes a red main green. While it is checked and pushed, no other gate, check or
   suite starts on this machine; what runs already goes on, and no process is stopped. The hold ends with the command, also when that
   is killed, and after 30 minutes at the latest. The PR is queued as the one that fixes main. Refused while main is not red.

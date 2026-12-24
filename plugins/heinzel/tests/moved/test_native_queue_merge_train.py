@@ -5,6 +5,7 @@ import sys
 import pytest
 
 CORE = "helmut-hoffer-von-ankershoffen/heinzel"
+AUTHOR = "1826050+helmut-hoffer-von-ankershoffen@users.noreply.github.com"
 pytestmark = pytest.mark.usefixtures("native_receipts")
 
 
@@ -24,6 +25,8 @@ class FakeGh:
 
     def __call__(self, *args):
         self.calls.append(args)
+        if args[-1:] == (".node_id",):
+            return 0, "R_node"
         if args[:2] == ("pr", "view"):
             fields = args[args.index("--json") + 1]
             # only the call that reads mergeStateStatus advances the script; the state and poll calls peek
@@ -31,6 +34,8 @@ class FakeGh:
             return 0, json.dumps({k: v for k, v in view.items() if k in fields.split(",")})
         if args[:2] == ("pr", "merge"):
             return (0 if self.merge_ok else 1), ""
+        if args[:2] == ("api", "graphql"):
+            return 0, json.dumps({"data": {"mergeBranch": {"mergeCommit": {"oid": "e" * 40}}}})
         return 0, ""
 
 
@@ -51,8 +56,13 @@ def merged_calls(fake):
     return [c for c in fake.calls if c[:2] == ("pr", "merge")]
 
 
+def updates(fake):
+    """The branch each update merged main into."""
+    return [next(w for w in c if w.startswith("base=")) for c in fake.calls if c[:2] == ("api", "graphql") and "mergeBranch(" in c[3]]
+
+
 def green(head="abcdef123456", status="CLEAN", extra=()):
-    return {"state": "OPEN", "isDraft": False, "headRefOid": head, "mergeStateStatus": status, "statusCheckRollup": [check("CI OK"), *extra]}
+    return {"state": "OPEN", "isDraft": False, "headRefName": "fix/x", "baseRefName": "main", "isCrossRepository": False, "headRefOid": head, "mergeStateStatus": status, "statusCheckRollup": [check("CI OK"), *extra]}
 
 
 def test_an_already_merged_pr_is_skipped(tool, monkeypatch, capsys):
@@ -71,7 +81,7 @@ def test_green_pr_is_squash_merged_at_that_exact_head(tool, monkeypatch, capsys)
     fake = FakeGh([green()])
     train(tool, monkeypatch, fake)
     assert capsys.readouterr().out == "#7 merged at abcdef12\n"
-    assert merged_calls(fake) == [("pr", "merge", "7", "-R", CORE, "--squash", "--match-head-commit", "abcdef123456")]
+    assert merged_calls(fake) == [("pr", "merge", "7", "-R", CORE, "--squash", "--match-head-commit", "abcdef123456", "--author-email", AUTHOR)]
 
 
 @pytest.fixture
@@ -116,7 +126,7 @@ else:
         fake.chmod(0o700)
         result = module.train(CORE, "726", queue_core=True, expected_head=head)
         assert json.loads(calls.read_text()) == [
-            "pr", "merge", "726", "-R", CORE, "--squash", "--match-head-commit", head,
+            "pr", "merge", "726", "-R", CORE, "--squash", "--match-head-commit", head, "--author-email", AUTHOR,
         ]
         return result
 
@@ -191,7 +201,7 @@ def test_behind_is_updated_again_and_unknown_is_waited_out(tool, monkeypatch, ca
     fake = FakeGh([green(status="BEHIND"), green(status="UNKNOWN"), green()])
     train(tool, monkeypatch, fake)
     assert "merged" in capsys.readouterr().out
-    assert len([c for c in fake.calls if c[:2] == ("pr", "update-branch")]) == 2
+    assert updates(fake) == ["base=fix/x"] * 2
     assert ("sleep", 60) in fake.calls
 
 
@@ -199,7 +209,7 @@ def test_queued_behind_core_is_updated_and_never_merged(tool, monkeypatch, capsy
     """The tree CI tested must be the tree the squash produces: a Core head behind main is updated, its CI runs again, it is requeued."""
     fake = FakeGh([green(status="BEHIND")])
     train(tool, monkeypatch, fake, queue_core=True)
-    assert len([c for c in fake.calls if c[:2] == ("pr", "update-branch")]) == 1
+    assert updates(fake) == ["base=fix/x"]
     assert not merged_calls(fake)
     assert "behind main: the branch was updated" in capsys.readouterr().out
 
@@ -209,7 +219,7 @@ def test_queued_core_does_not_merge_red_or_conflicted_prs(tool, monkeypatch):
         fake = FakeGh([view])
         train(tool, monkeypatch, fake, queue_core=True)
         assert not merged_calls(fake)
-        assert not [c for c in fake.calls if c[:2] == ("pr", "update-branch")]
+        assert not updates(fake)
 
 
 def test_queued_core_does_not_retry_a_changed_head_after_merge_rejection(tool, monkeypatch):
@@ -222,7 +232,7 @@ def test_queued_core_does_not_retry_a_changed_head_after_merge_rejection(tool, m
 def test_queue_core_mode_does_not_change_non_core_updates(tool, monkeypatch):
     fake = FakeGh([green()])
     train(tool, monkeypatch, fake, repo="helmut-hoffer-von-ankershoffen/heinzel-sf", queue_core=True)
-    assert len([c for c in fake.calls if c[:2] == ("pr", "update-branch")]) == 1
+    assert updates(fake) == ["base=fix/x"]
 
 
 def test_a_repository_without_ci_ok_is_judged_on_all_its_checks(tool, monkeypatch, capsys):
@@ -281,7 +291,7 @@ def test_diagnostic_head_pin_is_checked_before_and_after_waiting(tool, monkeypat
     result, detail = module.train(CORE, "7", queue_core=True, expected_head="abcdef123456")
     assert not result and "independent review" in detail
     assert not merged_calls(fake)
-    assert not any(c[:2] in (("pr", "update-branch"), ("run", "rerun")) for c in fake.calls)
+    assert not updates(fake) and not any(c[:2] == ("run", "rerun") for c in fake.calls)
 
 
 @pytest.mark.parametrize("failure", ["CI OK", "merge-gate", "coverage-floor", "SonarCloud Code Analysis", "CodeQL"])
@@ -308,7 +318,7 @@ def test_diagnostic_train_pins_the_merge_and_honors_release_hold(tool, monkeypat
     result, _ = module.train(CORE, "7", queue_core=True, expected_head="abcdef123456")
     assert result
     assert ("sleep", 60) in fake.calls
-    assert merged_calls(fake)[0][-2:] == ("--match-head-commit", "abcdef123456")
+    assert merged_calls(fake)[0][-4:-2] == ("--match-head-commit", "abcdef123456")
 
 
 def test_reviewed_normal_merge_refuses_a_push_during_the_freeze_wait(tool, monkeypatch):
@@ -329,7 +339,7 @@ def test_reviewed_normal_merge_refuses_a_push_during_the_freeze_wait(tool, monke
 
     def gh(*args):
         if args[:2] == ("pr", "merge"):
-            fake.merge_ok = args[-2:] == ("--match-head-commit", actual_head)
+            fake.merge_ok = args[-4:-2] == ("--match-head-commit", actual_head)
         return fake(*args)
 
     monkeypatch.setattr(module, "gh", gh)
@@ -337,7 +347,7 @@ def test_reviewed_normal_merge_refuses_a_push_during_the_freeze_wait(tool, monke
     monkeypatch.setattr(module.time, "sleep", release_hold_after_push)
     result, detail = module.train(CORE, "594", queue_core=True, expected_head=expected_head)
     assert not result and "reviewed head changed" in detail
-    assert [c[-2:] for c in merged_calls(fake)] == [("--match-head-commit", expected_head)]
+    assert [c[-4:-2] for c in merged_calls(fake)] == [("--match-head-commit", expected_head)]
 
 
 def test_the_rules_decide_what_is_advisory_and_unreadable_rules_hold_the_gate(monkeypatch):

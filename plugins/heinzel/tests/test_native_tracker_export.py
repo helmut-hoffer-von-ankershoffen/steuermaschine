@@ -125,13 +125,13 @@ def test_while_another_program_holds_the_tracker_every_reader_and_both_alarms_an
 
     def lint():
         found = beadlint.record(inside, NOW)
-        return found and [a["key"] for a in found["alarms"]]
+        return found and [a["text"] for a in found["alarms"]]
 
     readers = {
         "list": (lambda: command("list", "all"), "ask"), "ready": (lambda: command("list", "ready"), "ask"), "show": (lambda: command("show", "bro"), "[P2 open]"),
         "stats": (lambda: command("stats"), "3"), "lint": (lambda: invoke(rt, ["work", "lint"]).stdout, "bro"),
         "status": (lambda: str(status.tracker_rows()), P + "bro"), "status, sync": (lambda: str(status.tracker_sync()), ""),
-        "ask alarm": (lambda: str(asks.record(inside, ["owner-ask"], NOW)), "1 open owner-ask"), "lint alarm": (lambda: str(lint()), "lint:bro")}
+        "ask alarm": (lambda: str(asks.record(inside, ["owner-ask"], NOW)), "1 open owner-ask"), "lint alarm": (lambda: str(lint()), "2 beads without a field the tracker needs: ask, bro")}
     with using(inside):
         for name, (read, says) in readers.items():
             began = time.monotonic()
@@ -275,7 +275,8 @@ def test_the_lint_alarm_is_recorded_while_a_sync_runs_and_the_repair_waits_for_t
     rt.providers.store.held.add(sync.LOCK_NAME)
     with using(rt):
         found = beadlint.record(rt, NOW)
-        assert found and [a["key"] for a in found["alarms"]] == ["lint:bro"] and "another sm command" in found["waiting"] and commands.verbs() == []
+        assert found and [a["text"].partition(";")[0] for a in found["alarms"]] == ["1 bead without a field the tracker needs: bro"]
+        assert "another sm command" in found["waiting"] and commands.verbs() == []
         rt.providers.store.held.clear()
         found = beadlint.record(rt, NOW + 60)
         assert found and found["fixed"] and "waiting" not in found

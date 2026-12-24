@@ -16,7 +16,7 @@ One tick, for each queued entry whose `after` PRs merged:
     tool-required checks      -> `hzlib.tool_required_checks` (a private repository has no ruleset) not passed: wait
     another Core PR armed     -> not armed (one Core PR is armed at a time: its merge moves main before the next arms)
     merge rule not met        -> not armed: checks pending or unreadable wait, any other refusal needs work
-    otherwise                 -> `gh pr merge N --squash --auto --match-head-commit PINNED`
+    otherwise                 -> `gh pr merge N --squash --auto --match-head-commit PINNED --author-email NOREPLY`
 
 The Core merge rule checks the required status checks on the pinned head, ancestry from main, and authorization for
 protected paths. An operator-authorized PR uses an immediate merge and revalidates the authorization at the merge
@@ -61,7 +61,7 @@ from steuermaschine.protocols import Busy
 
 from ..release_lib import exact_queue
 from ..why_lib import threads as review_threads
-from . import beside_lane, branch_update, direct, held_main, hzlib, main_plan, main_red, settled
+from . import beside_lane, branch_update, direct, held_main, hzlib, main_plan, main_red, merge_author, settled
 
 ARMED = "auto-merge armed"
 GREEN_WAIT_SECONDS = 15 * 60
@@ -248,6 +248,9 @@ def watch_green(q: Any, item: dict[str, Any], info: dict[str, Any] | None, now: 
         q.update(item["key"], green_waiting_since=int(now))
         since = now
     detail = str(row.get("detail") or "no reason recorded")
+    if merge_author.SETTING in detail:  # it holds every PR, and the one ALERT of merge_author says so
+        q.wire.clear_alarm(key)
+        return
     if refused(row):  # a refusal does not pass with time: say it at once, not after the green wait
         q.wire.raise_alarm(key, "ALERT", f"queued PR {item['key']} has green checks and is refused: {detail}; clear it: {clearing_command(q, row)}")
         return
@@ -273,17 +276,26 @@ def refused(row: dict[str, Any]) -> bool:
     return (row.get("status") == "needs work" and detail.startswith(main_plan.PREFIX)) or REFUSED_PROOF in detail
 
 
+SAID = 300  # characters of GitHub's reason in a queue entry
+
+
 def arm(repo: str, number: str, head: str) -> tuple[bool, str]:
     """Switch GitHub auto-merge on for exactly HEAD (squash). (done, gh's error line)."""
+    author, why = merge_author.read(repo)
+    if why:
+        return False, why
     store = direct.running_store()
     try:
         with store.lock(direct.MERGE_LOCK) if store is not None and direct.governs(repo) else contextlib.nullcontext():
             if why := direct.refusal(store, repo, number):  # directly before the call: with green checks it merges at once
                 return False, why
-            code, out = hzlib.gh("pr", "merge", number, "-R", repo, "--squash", "--auto", "--match-head-commit", head)
+            code, out = hzlib.gh("pr", "merge", number, "-R", repo, "--squash", "--auto", "--match-head-commit", head, "--author-email", author)
     except Busy:
         return False, "a hold or another merge is being written; the next tick looks again"
-    return code == 0, "" if code == 0 else (out.strip().splitlines() or [f"gh exit {code}"])[-1][:160]
+    if code:
+        return False, (merge_author.refusal(repo, out) or f"gh exit {code}")[:SAID]
+    merge_author.taken()
+    return True, ""
 
 
 def disarm(repo: str, number: str) -> bool:
@@ -685,6 +697,9 @@ def one(q: Any, item: dict[str, Any], items: list[dict[str, Any]], seen: dict[st
 
 def merge_release(q: Any, item: dict[str, Any], candidate: exact_queue.Candidate) -> None:
     """Preserve the release runner's immediate disarm, candidate proof and protected squash sequence."""
+    if why := merge_author.read(hzlib.CORE)[1]:
+        q.update(item["key"], detail=f"release merge held: {why}")
+        return
     if remaining := disarm_all():
         q.update(item["key"], detail="release merge held: auto-merge still armed or unreadable: " + ", ".join(remaining))
         return
@@ -701,13 +716,10 @@ def merge_release(q: Any, item: dict[str, Any], candidate: exact_queue.Candidate
         q.update(item["key"], detail=f"release merge held: {type(error).__name__}: {error}")
         return
     # gh pr merge can enqueue when main requires GitHub's merge queue, even without --auto.
-    # The protected REST squash accepts the exact PR head or refuses, without granting deferred merge authority.
-    code, out = hzlib.gh("api", "--method", "PUT", f"repos/{hzlib.CORE}/pulls/{candidate.pr}/merge",
-                         "-f", "merge_method=squash", "-f", f"sha={candidate.head}",
-                         "-f", f"commit_title={candidate.subject}")
+    # The protected squash of the API accepts the exact PR head or refuses, without granting deferred merge authority.
+    code, out = merge_author.merge_now(hzlib.gh, hzlib.CORE, str(candidate.pr), candidate.head, candidate.subject)
     if code:
-        detail = (out.strip().splitlines() or [f"gh exit {code}"])[-1][:160]
-        q.update(item["key"], detail=f"release merge result needs GitHub read-back: {detail}")
+        q.update(item["key"], detail=f"release merge result needs GitHub read-back: {(out or f'gh exit {code}')[:SAID]}")
     else:
         q.update(item["key"], detail="release merge requested; awaiting GitHub read-back")
 
@@ -731,6 +743,7 @@ def tick(q: Any) -> None:
     items = q.load()["items"]
     q.main_tip.begin()  # one verdict on main per tick (each queued Core PR asks for it)
     WENT.clear()  # and one arm or merge of a Core PR
+    merge_author.begin()  # and one question whether GitHub takes the author's address
     try:
         arm_all(q, items)
     finally:

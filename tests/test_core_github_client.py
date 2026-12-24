@@ -58,6 +58,13 @@ def test_why_names_a_missing_gh_and_a_timeout():
     assert Gh.why(Result(4, "", "")) == "gh exited 4"
 
 
+def test_why_never_cuts_an_address_in_two():
+    address = "private.person@mail.example.com"
+    for before in range(240 - len(address) - 5, 242):  # the cut before it, at each of its characters, and after it
+        whole = f"{'0' * before} [address] {'1' * 240}"
+        assert Gh.why(Result(1, "", f"gh: {'0' * before} {address} {'1' * 240}\n")) == whole[:240], before
+
+
 def test_the_repository_is_asked_once_when_not_configured_and_missing_is_a_reason():
     fake = FakeGh().on("repo view", "o/r\n").on("repos/o/r/x", {"a": 1})
     gh = Gh(fake)

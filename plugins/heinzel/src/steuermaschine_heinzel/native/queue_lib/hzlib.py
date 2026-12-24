@@ -360,7 +360,8 @@ def gh_is_read(args: tuple[str, ...]) -> bool:
 
 
 def gh(*args: str) -> tuple[int, str]:
-    """One bounded gh call: (exit code, stdout). A call past its bound is refused as exit 124 with a line on stderr.
+    """One bounded gh call: (exit code, stdout; of a failed `gh pr merge` what it said on stderr, for that is where it says
+    why). A call past its bound is refused as exit 124 with a line on stderr.
     A read answered with a server error is tried again (GH_RETRY_PAUSES); a write is never repeated."""
     limit = gh_timeout(args)
     resource = gh_budget.resource_of(args)
@@ -380,6 +381,8 @@ def gh(*args: str) -> tuple[int, str]:
     if done.returncode != 0 and gh_budget.is_rate_limit(str(getattr(done, "stderr", "") or "")):
         print(f"refused: {gh_budget.message(gh_budget.record(str(done.stderr), resource))}", file=sys.stderr, flush=True)
         return GH_RATE_LIMITED, ""
+    if done.returncode and args[:2] == ("pr", "merge") and not (done.stdout or "").strip():
+        return done.returncode, str(getattr(done, "stderr", "") or "")
     return done.returncode, done.stdout
 
 

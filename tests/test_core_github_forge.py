@@ -272,10 +272,11 @@ def test_core_forge_methods():
     assert g.pr_for_branch("feat/x").number == 12 and g.pr_for_branch("none") is None
     with pytest.raises(ProviderError):
         g.pr_for_branch("bad")
-    fake.on("pr merge", "").on("git/refs", {})
+    fake.on("pr merge", "").on("git/refs", {}).on("config user.email", "1+someone@users.noreply.github.com\n")
     g.merge(12, "a" * 40)
     g.tag("v1", "b" * 40)
-    assert fake.writes() == [f"pr merge 12 -R o/r --squash --match-head-commit {'a' * 40}", f"api -X POST repos/o/r/git/refs -f ref=refs/tags/v1 -f sha={'b' * 40}"]
+    assert fake.writes() == [f"pr merge 12 -R o/r --squash --match-head-commit {'a' * 40} --author-email 1+someone@users.noreply.github.com",
+                             f"api -X POST repos/o/r/git/refs -f ref=refs/tags/v1 -f sha={'b' * 40}"]
     fake.on("pr merge", Result(1, "", "Head branch was modified"))
     with pytest.raises(ProviderError, match="not merged: Head branch was modified"):
         g.merge(12, "c" * 40)

@@ -50,8 +50,8 @@ Only `sm daemon tick` pulls and pushes, on every Mac (`tasks_lib/sync.py`); `sm 
 - When a write or another push has the lock, the tick leaves it to the next one. A write that meets a push says so once, waits at most
   3 minutes, then exit 75.
 - After a failed push the next one waits twenty minutes, then thirty: bd repeats a refused push for minutes and holds the tracker.
-- The commits of a push carry the git identity of the checkout the tracker lives in (`git config user.email` there). GitHub refuses a
-  private address when the account says so (GH007).
+- The commits of a push name the owner's noreply address, whatever git is set to on this Mac: GitHub refuses a private one when the
+  account says so (GH007). A `bd dolt push` by hand takes git's own setting.
 - `The tracker has not reached GitHub since ...` is an alarm (`tracker:push`), on every read, in `sm status` and in `sm alarm`: three
   pushes failed in a row, a conflict stops them, or a write has waited an hour. It goes away with the next push.
 

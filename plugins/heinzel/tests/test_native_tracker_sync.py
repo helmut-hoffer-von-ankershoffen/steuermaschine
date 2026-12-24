@@ -17,6 +17,7 @@ from test_native_coord_tasks import FULL
 
 from steuermaschine.defaults import Subprocess
 from steuermaschine.engine import Refuse, Wait
+from steuermaschine.github.author import NOREPLY
 from steuermaschine.native import NativeRuntime, using
 from steuermaschine.protocols import Result
 from steuermaschine.testing import FakeClock, FakeCommands, MemoryStore, invoke
@@ -227,7 +228,7 @@ def test_a_push_refused_three_times_is_one_alarm_in_plain_words_and_goes_away_by
             break
     assert verbs(c).count("push") == 3 == state_of(rt).failed and 60 * 55 < rt.providers.clock.t - started < 60 * 75  # further apart each time: a refused push holds the tracker
     assert said[-1].startswith(f"The tracker has not reached GitHub since {since}: GitHub refuses the private email address. "
-                               f"What was written since is only on this Mac; fix: git -C {tmp_path} config user.email NO-REPLY-ADDRESS")
+                               f"What was written since is only on this Mac; fix: sm work sync --now (it names the noreply address")
     recorded = json.loads((tmp_path / "alarm.json").read_text())
     assert recorded[trackersync.KEY]["cls"] == "ALERT" and "hint" not in recorded[trackersync.KEY]["text"]
     assert "GH007" in syncer(rt).view().error and any(line.startswith("ALARM    The tracker has not reached GitHub") for line in syncer(rt).view().lines())
@@ -265,9 +266,9 @@ def test_a_tracker_that_lost_its_remote_is_an_alarm_and_one_that_never_had_one_i
     assert "has no remote origin any more" in str(syncer(rt).stuck())
 
 
-def test_the_push_carries_the_git_identity_of_the_trackers_checkout(tmp_path):
+def test_every_push_names_the_noreply_address_whatever_git_is_set_to(tmp_path):
     c = world()
-    c.on(["git", "-C", str(tmp_path), "config", "user.email"], ok("7+someone@users.noreply.example\n"))
+    c.on(["git"], ok("someone@private.example\n"))
     seen: list[dict] = []
     run = c.run
 
@@ -278,13 +279,13 @@ def test_the_push_carries_the_git_identity_of_the_trackers_checkout(tmp_path):
 
     c.run = watched  # type: ignore[method-assign]
     assert invoke(app_runtime(tmp_path, c), ["work", "sync", "--now"]).exit_code == 0
-    assert seen[0]["GIT_AUTHOR_EMAIL"] == seen[0]["GIT_COMMITTER_EMAIL"] == "7+someone@users.noreply.example" and "GIT_AUTHOR_NAME" not in seen[0] and seen[0]["PATH"]
+    assert NOREPLY.fullmatch(seen[0]["GIT_AUTHOR_EMAIL"]) and seen[0]["GIT_COMMITTER_EMAIL"] == seen[0]["GIT_AUTHOR_EMAIL"] and seen[0]["PATH"]
 
 
 @pytest.mark.parametrize(("text", "says"), [
     (REFUSED, "remote: error: GH007: Your push would publish a private email address."), ("fatal: could not resolve host: x\nhint: check", "fatal: could not resolve host: x"),
     ("! [remote rejected] main (hook declined)\nhint: x", "remote rejected] main (hook declined)"), ("timed out after 300s: bd", "timed out after 300s: bd"),
-    ("hint: only this", "hint: only this"), ("", "no output")])
+    ("error: someone@private.example is refused", "error: [address] is refused"), ("hint: only this", "hint: only this"), ("", "no output")])
 def test_the_line_that_says_why_is_kept_not_the_closing_hint(text, says):
     assert sync.cause(text) == says
 
