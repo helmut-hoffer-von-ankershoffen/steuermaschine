@@ -8,8 +8,10 @@ Rollout (`--apply --sha SHA`), fail closed, one host at a time:
 - origin/main must still be SHA (what the dry run showed is what is installed);
 - before any write, every selected host must be readable, run its supervisor, have no host.env that differs from git
   and no drain of a host outside the selection; an offline host is skipped and said (named with --host: refused);
-- before each host with changes: no Core run on main, on a release branch or tag, or started by hand or by another
-  run is active (else Wait, exit 75; GitHub unreadable or a listing cut short: refuse);
+- before each host with changes: while a Core run on main, on a release branch or tag, or started by hand or by another
+  run is active, another runner host must be at work for it (else Wait, exit 75; GitHub unreadable or a listing cut
+  short: refuse). A drain cancels nothing, so it costs such a run half the Mac slots for the length of one job; main is
+  busy all day, and waiting for a quiet moment kept reviewed scripts off the hosts for hours (24 Dec 2026);
 - stage the files in `bin.new` (an old `bin.prev` goes first) and prove them; drain, switch (marker `switched`),
   prove `bin`; wait for the supervisor's own restart (running jobs finish first; nothing is cancelled), proven by the
   same new pid on two probes; then the marker goes. A host still draining at the end of --wait stops the rollout
@@ -99,7 +101,7 @@ class RunnersApply(Model):
 
     def render(self) -> list[str]:
         flight = (self.in_flight_error and f"unknown ({self.in_flight_error})") or ", ".join(self.in_flight) or "none"
-        lines = [f"Source: management origin/main {self.sha} ({self.files} runner files)", f"Core runs that hold a drain back: {flight}"]
+        lines = [f"Source: management origin/main {self.sha} ({self.files} runner files)", f"Core runs that hold the last working host back: {flight}"]
         for plan in self.hosts:
             lines += plan.render()
         if not self.applied:
@@ -184,9 +186,10 @@ def in_flight(gh: Gh) -> tuple[list[str], str]:
 class Rollout:
     """The --apply part; `say` reports each step on stderr."""
 
-    def __init__(self, commands: Any, clock: Any, store: Any, gh: Gh, say: Any, src: Source, wait: int, command: str):
+    def __init__(self, commands: Any, clock: Any, store: Any, gh: Gh, say: Any, src: Source, wait: int, command: str,
+                 where: dict[str, str]):
         self.commands, self.clock, self.store, self.gh, self.say, self.src, self.wait = commands, clock, store, gh, say, src, wait
-        self.command = command
+        self.command, self.where = command, where  # where: every runner host's ssh destination
 
     def probe(self, plan: HostPlan) -> remote.Probe:
         return remote.probe(self.commands, plan.destination, self.src.keys)
@@ -199,13 +202,28 @@ class Rollout:
                                                "at": self.clock.now(), **more})
         plan.receipt = key
 
-    def guard_flight(self, done: list[str]) -> None:
+    def at_work_beside(self, plan: HostPlan, done: list[str]) -> str:
+        """Another runner host that keeps taking jobs while this one drains: this rollout just restarted it, or it is up,
+        does not drain and has a runner VM now (a Mac whose broker offers no VM does not count)."""
+        for name, dest in self.where.items():
+            if name == plan.name:
+                continue
+            now = remote.probe(self.commands, dest, self.src.keys)
+            if not now.offline and now.supervisor == "up" and not now.drain and (now.vms or name in done):
+                return name
+        return ""
+
+    def guard_flight(self, plan: HostPlan, done: list[str]) -> None:
         runs, why = in_flight(self.gh)
         if why:
             raise Refuse(f"cannot tell whether Core's main CI or a release run is in flight ({why}); {self.so_far(done)}")
-        if runs:
-            raise Wait(f"Core runs are in flight ({'; '.join(runs[:3])}): no runner host drains now. {self.so_far(done)}",
-                       "main CI or a release run", next_cmd=self.command)
+        if not runs:
+            return
+        other = self.at_work_beside(plan, done)
+        if not other:
+            raise Wait(f"Core runs are in flight ({'; '.join(runs[:3])}) and no other runner host is at work: {plan.name} does not drain now. "
+                       f"{self.so_far(done)}", "main CI or a release run", next_cmd=self.command)
+        self.say(f"{plan.name}: {other} keeps working for the {len(runs)} Core run(s) in flight")
 
     @staticmethod
     def so_far(done: list[str]) -> str:
@@ -219,7 +237,7 @@ class Rollout:
         # a switch of an earlier run whose supervisor restarted since (no drain left): any steady pid proves it
         old_pid = "" if pending and not plan.drain and not plan.work else plan.pid
         if plan.work:
-            self.guard_flight(done)
+            self.guard_flight(plan, done)
             self.install(plan)
         self.say(f"{plan.name}: draining; running jobs finish, then the supervisor restarts")
         self.restart(plan, old_pid, done, ours=plan.work or pending)
@@ -334,7 +352,7 @@ def run(commands: Any, clock: Any, store: Any, gh: Gh, say: Any, src: Source, na
     for plan in plans:
         if not plan.reachable:
             plan.outcome = "skipped (offline)"
-    rollout, done = Rollout(commands, clock, store, gh, say, src, wait, command), list[str]()
+    rollout, done = Rollout(commands, clock, store, gh, say, src, wait, command, where), list[str]()
     for plan in sorted(reachable, key=lambda p: not p.drain):  # stable: a draining host first, then the file's order
         rollout.host(plan, done)
     return view
