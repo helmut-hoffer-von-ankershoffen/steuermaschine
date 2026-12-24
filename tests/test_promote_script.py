@@ -231,6 +231,54 @@ def test_a_switch_moves_state_only_when_the_two_releases_read_it_under_other_nam
     assert not (tmp_path / "calls").exists()  # it only asked
 
 
+RELEASED = (  # the state names of the Heinzel plugin in v0.74.0; a name a later release adds is written here too
+    "queue.json", "queue.lock", "queue.log", "train", "release.json", "release.json.*", "release.lock", "release", "release-holds", "release-flow",
+    "release-tag-on-main", "release-dropped", "release-rejections", "release-plugins.json", "release-waiver.json", "release-main-gate.json", "merge-freeze",
+    "gate.*", "gate-allow-full.log", "alarm.json", "alarm.lock", "note.lock", "ask.lock", "ask-watermark.json", "flakes", "ci-deferred.txt",
+    "assets-health.json", "focused-pr-registry.lock", "focused-admission-receipts", "focused-release-admission-attempts", "focused-admission-work",
+    "focused-validator", "go-focus.json", "governor.json", "status-slots.json", "next-claims.json", "next.json", "rehearse.json", "live-uv.log",
+    "crash-ack.ts", "uv-ack.ts")
+SAFE_TO_LOSE: set[str] = set()  # names that left the list after the last release that knew them was gone from every host
+
+
+def test_no_state_name_of_a_released_version_is_lost():
+    from steuermaschine_heinzel import state
+
+    assert set(RELEASED) - SAFE_TO_LOSE == set(state.NAMES)
+
+
+def test_a_switch_from_the_last_release_moves_nothing_with_every_state_file_present(tmp_path, monkeypatch):
+    from steuermaschine.app import Runtime
+    from steuermaschine.config import Project
+    from steuermaschine.plugins import stack_of
+    from steuermaschine.testing import fake_providers, invoke
+    from steuermaschine_heinzel import state
+    from steuermaschine_heinzel.plugin import plugin
+
+    stack = stack_of(plugin)
+    settings, _ = stack.validate({}, tmp_path)
+    rt = Runtime(Project(name="heinzel", plugin="heinzel", root=tmp_path, plugins=["heinzel"]), stack, settings, _providers=fake_providers())
+    for name in (n.replace("*", "x") for n in RELEASED):  # as an older release left them: the file here, a link at its first name
+        new, old = rt.project.home / name, state.old_of(name)
+        new.parent.mkdir(parents=True, exist_ok=True)
+        old.parent.mkdir(parents=True, exist_ok=True)
+        new.write_text("{}")
+        old.symlink_to(new)
+
+    def knows(names: tuple[str, ...], word: str) -> str:
+        monkeypatch.setattr(state, "NAMES", names)
+        listed = invoke(rt, ["--format", "json", "self", "migrate-state", "--list"])
+        assert (listed.exit_code == 0 and "status-slots.json" in listed.stdout) or word == "forgetful"
+        return knowing(tmp_path, word, answer=listed.stdout)
+
+    now = state.NAMES
+    live = knows(RELEASED, "live")
+    assert bash(f"state_to_move {knows(now, 'target')} {live}", tmp_path).stdout == ""
+    forgetful = knows(tuple(n for n in now if n != "status-slots.json"), "forgetful")
+    slots = rt.project.home / "status-slots.json"
+    assert bash(f"state_to_move {forgetful} {live}", tmp_path).stdout == f"{slots} -> {state.old_of('status-slots.json')}\n"
+
+
 def test_what_a_switch_without_moves_leaves_for_later_never_fails_it(tmp_path):
     ran = bash(f"tidy_state {knowing(tmp_path, 'live')}; echo rc=$?", tmp_path)
     assert ran.stdout == "rc=0\n" and (tmp_path / "calls").read_text() == "live self migrate-state\n"
