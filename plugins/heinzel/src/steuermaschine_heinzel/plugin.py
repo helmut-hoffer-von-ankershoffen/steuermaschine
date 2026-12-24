@@ -6,7 +6,7 @@ What is not ported yet is listed by `sm tools gaps`, from the tool map in toolma
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, ClassVar
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -61,11 +61,21 @@ from .native.updater_hold import UpdaterHoldSettings
 from .native.why import WhySettings
 
 
+# Settings of an older sm -> the setting that does it today ("": nothing does). A file that names one still loads.
+_RETIRED = {"release_train_notify": "alarm_notify"} | dict.fromkeys((
+    "admission_nonconsumers_dir", "admission_nonconsumers_file", "admission_wait_max_minutes", "admission_wait_poll_seconds",
+    "ci_classifier", "ci_classifier_dir", "ci_classifier_key", "ci_classifier_keychain_item", "ci_ops_bead_prefix", "ci_ops_beads_dir",
+    "doc_checkpoint_end", "doc_checkpoint_lines", "doc_checkpoint_section", "preflight_output_dir", "preflight_plugins_repo",
+    "queue_service_label", "release_assets_cache", "release_window_minutes", "skills_link_dirs", "skills_reference",
+    "tick_bead_prefix", "tick_beads_dir", "velocity_cache_dir", "window_lease_minutes", "window_waiting_minutes"), "")
+
+
 class HeinzelSettings(AgentsSettings, AskAlarmSettings, AsksSettings, AutoReviewSettings, BackfillSettings, BriefSettings, CheckSettings, CiOpsSettings, CiSettings, CombineSettings, CoordSettings, DaemonSettings, DispatchSettings, FlakesSettings, GallerySettings, GoSettings, GuardsSettings, HandoffSettings, IosSettings, LeakwatchSettings, LoadguardSettings, LockSettings, LoopsSettings, MeasureSettings, MergeTierSettings, MiniSettings, PerformanceSettings, PreflightSettings, QueueSettings, RcTimerSettings, RedBuilderSettings, RefillSettings, ReleaseSettings, ReleaseWatchSettings, RunnersApplySettings, SelectSettings, ShipSettings, SkillsSettings, StallWakeSettings, StatusSettings, SuiteSettings, TagPluginSettings, TickSettings, TrainSettings, UpdaterHoldSettings, WhySettings, BaseModel):
     """The table [heinzel]. Every field can also be set as SM_HEINZEL__<FIELD> in the environment.
     Each area adds its fields as a mixin in its own module and is listed in the bases here."""
 
     model_config = ConfigDict(extra="forbid")
+    RETIRED: ClassVar[dict[str, str]] = _RETIRED
     repo: str = Field("helmut-hoffer-von-ankershoffen/heinzel", description="The core repository as OWNER/NAME.")
     sonar_project: str = Field("helmut-hoffer-von-ankershoffen_heinzel", description="The Sonar project key of the core repository.")
     sonar_projects: dict[str, str] = Field({}, description="The Sonar project key of each other repository, by OWNER/NAME "

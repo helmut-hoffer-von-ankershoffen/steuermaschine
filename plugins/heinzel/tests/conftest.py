@@ -118,7 +118,8 @@ def _main_by_history(request, monkeypatch):
 
     bump_gain.forget()
     candidate_main.forget()
-    for memory in (main_tip.NAMED, main_tip.LAST, main_tip.READ, main_tip.BLAME, beside_lane.SAID, beside_lane.FILES, auto_arm.WENT):
+    for memory in (main_tip.NAMED, main_tip.LAST, main_tip.READ, main_tip.BLAME, beside_lane.SAID, beside_lane.FILES, auto_arm.WENT,
+                   main_plan._checked, main_plan._unreviewed, main_plan.BUMPED):
         memory.clear()
     if "real_main_tip" not in request.fixturenames:
         monkeypatch.setattr(main_tip, "state", lambda q: q.history_state())

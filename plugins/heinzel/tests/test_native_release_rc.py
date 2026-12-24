@@ -16,6 +16,7 @@ from steuermaschine.github.testing import FakeGh
 from steuermaschine.testing import invoke
 from steuermaschine_heinzel.native import rc_follow, why_subject
 from steuermaschine_heinzel.native import status as status_area
+from steuermaschine_heinzel.native.flow_lib import record
 from steuermaschine_heinzel.native.release_lib import rc
 from steuermaschine_heinzel.native.status_lib import metrics
 
@@ -225,6 +226,15 @@ def test_a_published_rc_has_five_done_stages_and_g1_from_the_request():
     assert named.stages[-1].line().endswith("(0.9.98rc1 = TestFlight 0.9.98 (61))")  # the candidate's build as TestFlight names it
     waiting = rc.stages(client(gh), REPO, rc_release(), "0.9.98rc1", times(""), times(""), lambda version: f"{version} = TestFlight 0.9.98 (61)")
     assert waiting[-1].detail == "0.9.98rc1 = TestFlight 0.9.98 (61), not yet in the internal group"
+
+
+@pytest.mark.parametrize("accepted", [True, False])
+def test_the_verdict_sm_reads_on_the_release_is_noted_for_the_flow_record(accepted):
+    gh = FakeGh()
+    marker = {"project": "heinzel", "version": "0.9.98rc1", "accepted": accepted, "at": iso(60)}
+    gh.on("release download v0.9.98rc1", marker)
+    assert rc._verdict(client(gh), REPO, "v0.9.98rc1") is accepted
+    assert json.loads(record.verdict_file("v0.9.98rc1").read_text()) == {"accepted": accepted, "at": iso(60)}
 
 
 def test_an_rc_missing_a_stage_is_not_published_and_has_no_g1():

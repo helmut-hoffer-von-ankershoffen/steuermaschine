@@ -249,7 +249,7 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
   with; `sm ship` no longer stops with exit 75 because of a switch. Only a version that moves state files to other names still waits for
   the commands that write, and says which files.
 - One word for the tracker: `work`. Everything `sm beads` and `sm work tasks` did is under `sm work` (`sm work add`, `sm work list`,
-  `sm work lint`). The old names are gone; `sm` answers them with the command that does it today.
+  `sm work lint`). The old names are gone; `sm` answers them with `sm work`.
 - `sm next` prints about ten lines on a healthy day. It leaves out what nobody can act on: a release older than the newest final, a focus
   entry whose worktree is gone, the count of builders, runs that GitHub never starts. It names the open candidate and the first ready work.
 - Bare `sm` and `sm status` say how many bugs are open and name those of priority 0 and 1. `sm work list bugs` lists them, and
@@ -259,7 +259,8 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
 - A command that waits holds no lock. `sm release rc-follow`, `sm release ios` and `sm self runners apply` kept a new sm from going live
   for as long as they waited. `sm work backfill --apply` plans without the tracker's lock and reads again only the beads it changes.
 - `sm status --runners` calls a runner slot busy whichever repository its job is from, and names the job.
-- An alarm goes to `alarm_notify`, else to a notification on this Mac. The setting `release_train_notify` is gone.
+- An alarm goes to `alarm_notify`, else to a notification on this Mac. The setting `release_train_notify` is read and
+  ignored; `sm self config` says so.
 - `sm why main` says "not judged yet, the macOS run N is still going" where it said "red" although nothing had failed. The queue holds as before;
   with `--format json` the reason is in the new field `not_judged`.
 - Commands that had a second name keep one: `sm review next` (was also `review list`), `sm release build` (`release rc`), `sm review sonar`
@@ -274,6 +275,7 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
   `sm release notes-audit`, `sm head manifest`, `sm head nonconsumers`, `sm head hash`. A release goes out with
   `sm release drive VERSION`; the ways out of a stuck one are in `docs/RUNBOOK-release-cut.md`.
 - The command guard no longer looks for the scripts sm replaced. It stopped texts that only named one. No other rule changed.
+- The settings of these commands are read and ignored, such as `queue_service_label`; `sm self config` lists the ones a file still names.
 
 ### Fixed
 

@@ -21,6 +21,7 @@ TITLES = {"asked": "Asked", "building": "Building", "review": "Review", "checks"
 NEXT = {"asked": {"building"}, "building": {"review", "checks"}, "review": {"building", "checks", "queue"}, "checks": {"building", "review", "queue", "main"},
         "queue": {"building", "review", "checks", "main"}, "main": {"candidate", "released"}, "candidate": {"main", "released"}, "released": set[str]()}
 WEEK = 7 * DAY
+ENOUGH_FOR_SLOWEST = 5  # changes that went on in the window: fewer do not make a station the slowest
 BUSY, IDLE = 600.0, 3600.0  # an agent seen this recently works, or has paused; seen longer ago it is gone
 LATE, LEAST = 1.6, 30.0  # held up: longer here than this many times the usual, and at least so many minutes
 LEFT_ALONE = DAY  # an issue in work at which no agent was seen for this long
@@ -111,9 +112,10 @@ class Picture:
 
     def slowest(self) -> model.Slowest | None:
         known = {name: value for name, value in self.usual.items() if value}
-        if not known:
+        ranked = [name for name in known if len(self._spent(name, self.f.since, self.f.now)) >= ENOUGH_FOR_SLOWEST]
+        if not ranked:
             return None
-        name = max(known, key=lambda key: known[key])
+        name = max(ranked, key=lambda key: known[key])
         return model.Slowest(station=cast(Any, name), share=round(known[name] / sum(known.values()), 2))
 
     # -- why it waits

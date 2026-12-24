@@ -35,7 +35,7 @@ class BriefSettings(BaseModel):
     brief_clones: dict[str, str] = Field({"core": "heinzel", "plugins": "heinzel-plugins", "acme": "heinzel-acme", "sf": "heinzel-sf", "sm": "steuermaschine"},
                                          description="Short repository name -> directory of its main clone under brief_code_dir. The first one is the default.")
     brief_max_load: float = Field(40.0, description="No new builder above this 1-minute load average.")
-    brief_max_agents: int = Field(6, description="The builder cap: no new builder when this many agents are working (bare `sm` shows the count).")
+    brief_max_agents: int = Field(6, description="The builder cap: no new builder when this many agents are working.")
     brief_agent_commands: list[str] = Field(["claude", "codex"], description="Process names that count as a working agent.")
     brief_test_load: float | None = Field(None, description="A fixed load for tests; ignored unless HOME is a sandbox.")
 
