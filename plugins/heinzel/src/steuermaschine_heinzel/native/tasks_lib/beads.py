@@ -80,8 +80,6 @@ class TaskList(Model):
     view: str = ""
 
     def render(self) -> list[str]:
-        if self.view == "due":
-            return [("OVERDUE " if r.overdue else "due     ") + r.line() for r in self.rows]
         more = len(self.rows) - SHOWN_ROWS
         return [r.line() for r in self.rows[:SHOWN_ROWS]] + ([f"... {more} more (sm --format json work list {self.view} has every row)"] if more > 0 else [])
 
@@ -311,10 +309,6 @@ class Tracker:
             self.setdue(full, due)
         return TaskDone(action="claim", bead=bead, output=out)
 
-    def due_set(self, bead: str, when: str) -> TaskDone:
-        self.setdue(self.exact(bead), when)
-        return TaskDone(action="due-set", bead=bead, output="ok")
-
     def pr(self, bead: str, number: str, state: str = "open") -> TaskDone:
         """The `PR #N STATE` note, and the phase: open -> review, merged -> shipped with fixed_in (the target when it is
         not out yet, else the next release)."""
@@ -376,12 +370,6 @@ class Tracker:
         return TaskDone(action="done", bead=bead, output=self.close(full, evidence))
 
     # -- reads
-    def due(self, minutes: int = 60) -> TaskList:
-        now = self.clock.now()
-        lim = now + 60 * minutes
-        rows = [self.row(i, now) for i in sorted(self.jl("in_progress"), key=lambda i: dts(i) or 9e18) if (dts(i) or 9e18) <= lim]
-        return TaskList(rows=rows, view="due")
-
     def ls(self, status: str = "in_progress") -> TaskList:
         found = self.jl(ready=True) if status == "ready" else self.jl(None if status == "all" else status)
         return TaskList(rows=[self.row(i) for i in found], view=status)

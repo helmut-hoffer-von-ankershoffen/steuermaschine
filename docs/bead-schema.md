@@ -6,7 +6,7 @@ The rules are `tasks_lib/schema.py`, the repairs `tasks_lib/repair.py`, the comm
 verify|lint|backfill|schema`. A bead whose metadata `schema` is older than the file's fails lint (rule `schema`).
 
 Implementation notes (where the code differs from or adds to the design below)
-- Labels `merged-N` and `released-vX.Y.Z` (written by `sm beads stamp`) are allowed besides the Issues label.
+- Labels `merged-N` and `released-vX.Y.Z` (written by `sm work stamp`) are allowed besides the Issues label.
 - `-TAG` arguments of `sm work set` and `sm work triage` follow `--` (`sm work set ID -- +ui -web`).
 - The agent name is `--as NAME` or `SM_AGENT`; `coordinator` may set `phase=ready`. Codex agents pass `--by codex`.
 - A human on a terminal is refused like an agent (no prompts yet).
@@ -193,7 +193,7 @@ The editable keys each hold one value. SM also records the assignment time autom
 | `fixed_in` | Which release contains the change | one version | `sm` at merge |
 | `verified_in` | Where the fix or feature was seen working after release | one version, not before `fixed_in` | `sm work verify` |
 | `inferred` | Which fields the backfill or the hz form guessed | comma list of field names, or `incomplete` (4.3) | backfill, plugin; shortened as a checker confirms |
-| `worktree` | Where the bead is being worked on: machine and directory | `<host>:<absolute path>`, host the short hostname (`mini:/Users/me/Code/heinzel-logo`); only in phase `building` and `review` | `sm work brief TOPIC BRANCH --bead ID`, `sm beads tasks claim ID AGENT --worktree PATH`, `sm ship WORKTREE --live` (bead in `building` or `review`), by hand `sm work set ID worktree=HOST:/PATH`; cleared by every move out of `building`/`review` (merged -> `shipped`, a move back, verify, done, a closing triage) |
+| `worktree` | Where the bead is being worked on: machine and directory | `<host>:<absolute path>`, host the short hostname (`mini:/Users/me/Code/heinzel-logo`); only in phase `building` and `review` | `sm work brief TOPIC BRANCH --bead ID`, `sm work claim ID AGENT --worktree PATH`, `sm ship WORKTREE --live` (bead in `building` or `review`), by hand `sm work set ID worktree=HOST:/PATH`; cleared by every move out of `building`/`review` (merged -> `shipped`, a move back, verify, done, a closing triage) |
 
 `worktree` never goes stale: only the two phases in which somebody works on the bead keep it (`worktree_phases`
 in the vocabulary), and each command that moves the bead elsewhere unsets it in the same `bd update`.

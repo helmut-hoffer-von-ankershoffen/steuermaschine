@@ -10,20 +10,13 @@ import typer
 from steuermaschine import USAGE
 from steuermaschine.engine import Refuse
 from steuermaschine.helpdoc import H
-from steuermaschine.native import Group, native
+from steuermaschine.native import native
 
 from .coord_lib import journal
 from .coord_lib.base import CoordSettings
 from .tasks_lib import sync
 
 __all__ = ["CoordSettings"]
-
-BEADS = Group("beads", H(
-    "beads: the work items of the tracker: stamps, evidence sweep, tasks, refill, briefs.",
-    "Use when a bead must be stamped, checked for evidence, listed or handed to a builder.",
-    "nothing by itself; see each command.",
-    "sm work sweep",
-    "sm"))
 
 
 @native("note", writes=True, replaces=("hz-note",), help=H(
@@ -40,7 +33,7 @@ def note(text: list[str] = typer.Argument(..., metavar="TEXT", help="What happen
         raise Refuse('give the text: sm note "what happened, and the PR or file it concerns"', "sm note TEXT", code=USAGE) from None
 
 
-@native("beads stamp", writes=True, replaces=("hz-stamp",), help=H(
+@native("work stamp", writes=True, replaces=("hz-stamp",), help=H(
     "Release stamp on one bead: merged_in after its pull request merged, released_in once the release is published.",
     "Use after a pull request merged or a release was published, so the bead can be closed with evidence.",
     "appends a note to the bead and adds the label merged-N or released-vX.Y.Z (bd); GitHub is only read.",
@@ -62,7 +55,7 @@ def beads_stamp(bead: str = typer.Argument(..., metavar="BEAD", help="The bead i
     return result
 
 
-@native("beads stamp-released", writes=True, replaces=("hz-stamp",), help=H(
+@native("work stamp-released", writes=True, replaces=("hz-stamp",), help=H(
     "After a publish: stamp released_in on every open bead whose merged pull request is in a published release.",
     "Use after a release is published, before the bead sweep.",
     "appends a note and the label released-vX.Y.Z to each such bead (bd); GitHub and git tags are only read.",

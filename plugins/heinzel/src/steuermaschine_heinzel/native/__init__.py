@@ -9,7 +9,6 @@ from steuermaschine.native import collect
 
 from . import (
     admission,
-    adr,
     affected,
     agents,
     alarm,
@@ -85,12 +84,10 @@ from . import (
     velocity,
     why,
     why_subject,
-    work,
 )
 
 MODULES: list[Any] = [
     admission,
-    adr,
     packet,
     release_admit,
     affected,
@@ -166,7 +163,6 @@ MODULES: list[Any] = [
     velocity,
     why,
     why_subject,
-    work,
 ]
 
 

@@ -68,11 +68,6 @@ MINI = Group("mini", H(
     "sm mini verify", "sm mini update --minimum VERSION   (only when verify says it is behind)"))
 
 NEXT = Verb("next", "go")  # the dashboard that bare `sm` used to print
-WORK_ADD = Verb("work add", "beads tasks add")
-WORK_LIST = Verb("work list", "beads tasks ls")
-WORK_SHOW = Verb("work show", "beads tasks show")
-WORK_NOTE = Verb("work note", "beads tasks note")
-WORK_DONE = Verb("work done", "beads tasks done")
 RELEASE_BUILD = Verb("release build", "release rc")  # every version cut from main is a build
 REVIEW_NEXT = Verb("review next", "review list")
 RUNNERS_APPLY = Verb("self runners apply", "runners apply")
@@ -85,11 +80,6 @@ RELEASE = Default("release", "run", empty="train status", metavar="[VERSION] | p
 # old name as a child process, the old name stays hidden and working (`stub=False`) and only texts such as NEXT and
 # the resolver name the new verb; `sm self stats --calls` shows when nothing calls it any more (S9 deletes it then).
 RENAMES = [
-    Renamed("beads tasks add", "work add"), Renamed("beads tasks note", "work note"), Renamed("beads tasks done", "work done"),
-    Renamed("beads tasks ls", "work list"), Renamed("beads tasks show", "work show"),
-    Renamed("work tasks add", "work add"), Renamed("work tasks note", "work note"), Renamed("work tasks done", "work done"),
-    Renamed("work tasks ls", "work list"), Renamed("work tasks show", "work show"),
-    Renamed("beads brief", "work brief"), Renamed("beads refill", "work refill"), Renamed("beads sweep", "work sweep"),
     Renamed("review list", "review next"),
     Renamed("release rc", "release build", runs=True),  # answers for one version, then it goes
     Renamed("ci sonar-close", "review sonar"),

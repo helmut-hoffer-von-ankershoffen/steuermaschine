@@ -197,25 +197,25 @@ def test_sweep_skips_other_versions_unmerged_prs_and_unreadable_lists(tmp_path):
 
 # ----------------------------------------------------------------------------- the commands
 def test_beads_stamp_command_in_text_and_json(tmp_path):
-    done = invoke(app_runtime(tmp_path, world()), ["beads", "stamp", "abc", "--merged", "5"])
+    done = invoke(app_runtime(tmp_path, world()), ["work", "stamp", "abc", "--merged", "5"])
     assert done.exit_code == 0 and done.stdout == "abc: merged_in: PR #5 sha=aaaaaaaa at=T\n"
-    done = invoke(app_runtime(tmp_path, world()), ["--format", "json", "beads", "stamp", "abc", "--released", "0.1.0", "--dry-run"])
+    done = invoke(app_runtime(tmp_path, world()), ["--format", "json", "work", "stamp", "abc", "--released", "0.1.0", "--dry-run"])
     doc = s.Stamped.model_validate(json.loads(done.stdout))
     assert doc.rows[0].status == "would_stamp" and doc.rows[0].label == "released-v0.1.0"
 
 
 def test_beads_stamp_command_refuses_without_a_stamp_and_for_an_open_pr(tmp_path):
-    done = invoke(app_runtime(tmp_path, world()), ["beads", "stamp", "abc"])
+    done = invoke(app_runtime(tmp_path, world()), ["work", "stamp", "abc"])
     assert done.exit_code == 2 and "--merged PR and/or --released VERSION" in done.stderr
-    done = invoke(app_runtime(tmp_path, world(pr={"state": "OPEN"})), ["beads", "stamp", "abc", "--merged", "5"])
+    done = invoke(app_runtime(tmp_path, world(pr={"state": "OPEN"})), ["work", "stamp", "abc", "--merged", "5"])
     assert done.exit_code == 1 and "is not merged" in done.stderr
 
 
 def test_beads_stamp_released_command_in_text_and_json(tmp_path):
     beads = [{"id": "heinzel-management-a", "labels": ["merged-5"]}]
-    done = invoke(app_runtime(tmp_path, world(beads=beads)), ["beads", "stamp-released", "--dry-run"])
+    done = invoke(app_runtime(tmp_path, world(beads=beads)), ["work", "stamp-released", "--dry-run"])
     assert done.stdout.splitlines() == ["would stamp heinzel-management-a: released_in: v0.1.0 released_at=P", "sweep: 1 bead(s) stamped released"]
-    done = invoke(app_runtime(tmp_path, world(beads=beads)), ["--format", "json", "beads", "stamp-released", "--version", "0.1.0"])
+    done = invoke(app_runtime(tmp_path, world(beads=beads)), ["--format", "json", "work", "stamp-released", "--version", "0.1.0"])
     assert s.StampSweep.model_validate(json.loads(done.stdout)).stamped == 1
 
 

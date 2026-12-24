@@ -99,7 +99,7 @@ def test_the_bead_of_a_flaky_test_is_one_the_tracker_accepts(world):
     w = world(A)
     assert w.go().exit_code == 0
     (path, given), *_ = w.beads
-    assert path == "beads tasks add"
+    assert path == "work add"
     new = schema.NewBead(title=given["title"], kind=given["kind"], priority=given["priority"], size=given["size"], repo=tasks.split(given["repo"]), area=tasks.split(given["area"]),
                          tags=tasks.split(given["tag"]), description=given["description"], severity=given["sev"], repro=given["repro"], expected=given["expected"],
                          actual=given["actual"], by=given["by"], via=given.get("via", ""), source=given.get("source", ""), found_in="0.9.98")
@@ -115,10 +115,10 @@ def test_a_test_that_passes_alone_is_flaky_recorded_and_does_not_stop(world):
     assert w.receipt()["flaky"] == [A, B] and w.receipt()["passed"] == 5
     rows = w.ledger()
     assert [row["test"] for row in rows] == [A, B] and rows[0]["load"] == 1.0 and rows[0]["seconds"] == 1.5 and rows[0]["message"] == "assert 1 == 2" and rows[0]["bead"] == "abc12"
-    assert [path for path, _ in w.beads] == ["beads tasks add"] * 2 and w.beads[0][1]["tag"] == "flaky" and len(w.beads[0][1]["title"]) <= 110
+    assert [path for path, _ in w.beads] == ["work add"] * 2 and w.beads[0][1]["tag"] == "flaky" and len(w.beads[0][1]["title"]) <= 110
     w.machine.on("rev-parse HEAD^{tree}", "8" * 40).on("rev-parse --abbrev-ref HEAD", "feat/other")  # seen again on another branch: the same bead gets a note, no second bead
     assert w.go().exit_code == 0
-    assert [path for path, _ in w.beads[2:]] == ["beads tasks show", "beads tasks note"] * 2 and "seen 2 times" in w.beads[3][1]["text"]
+    assert [path for path, _ in w.beads[2:]] == ["work show", "work note"] * 2 and "seen 2 times" in w.beads[3][1]["text"]
     with native_runtime(w.rt):
         (top, _) = ledger.top(statedir.path(ledger.FILE), w.rt.providers.clock.now())
     assert (top.count, top.issue) == (2, "abc12") and "2x tests/" in top.line()
@@ -171,7 +171,7 @@ def test_a_test_another_branch_saw_is_not_held_against_this_one(world):
 
     assert on("main").exit_code == on("feat/a").exit_code == on("feat/a").exit_code == 0  # recorded, not refused
     assert [row["branch"] for row in w.ledger()] == ["main", "feat/a", "feat/a"]
-    assert [path for path, _ in w.beads].count("beads tasks add") == 1 and [path for path, _ in w.beads].count("beads tasks note") == 2
+    assert [path for path, _ in w.beads].count("work add") == 1 and [path for path, _ in w.beads].count("work note") == 2
     w.rt.providers.clock.t += 15 * 86400  # long ago is no excuse
     assert on("feat/a").exit_code == 1
 
@@ -226,7 +226,7 @@ def test_a_closed_bead_is_replaced_by_a_new_one(world, monkeypatch):
     w.rt.providers.store.save(suite.BEAD, A, {"bead": "old11"})
     calls = []
     monkeypatch.setattr(suite, "_call", lambda path, **kw: calls.append(path) or SimpleNamespace(bead="new22", text="old11 title [P2 CLOSED]\nmore"))
-    assert w.go().exit_code == 0 and calls == ["beads tasks show", "beads tasks add"] and w.rt.providers.store.load(suite.BEAD, A) == {"bead": "new22"}
+    assert w.go().exit_code == 0 and calls == ["work show", "work add"] and w.rt.providers.store.load(suite.BEAD, A) == {"bead": "new22"}
 
 
 def test_a_test_that_fails_again_alone_is_refused_by_name_and_message_and_not_tried_again(world):

@@ -63,7 +63,7 @@ trait = ["flaky", "confirmed", "regression", "security", "privacy", "a11y", "per
 waiting = ["needs-owner", "needs-design", "needs-device", "needs-screenshot", "blocked"]
 phase = ["phase:idea", "phase:clarified", "phase:ready", "phase:building", "phase:review", "phase:shipped"]
 # Labels outside the groups that are still allowed: the Issues plugin's own label, and the merge and release stamps
-# `sm beads stamp` writes (patterns, full match).
+# `sm work stamp` writes (patterns, full match).
 extra = ["heinzel-issues"]
 patterns = ['merged-\d+', 'released-v\d+\.\d+\.\d+']
 

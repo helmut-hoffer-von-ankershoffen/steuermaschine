@@ -510,15 +510,15 @@ def test_the_phase_moves_set_and_clear_the_worktree(tmp_path, monkeypatch):
     ready = at("ready")
     c = world([ready])
     rt = app_runtime(tmp_path, c, core_repo_dir=str(tmp_path / "core"))
-    assert invoke(rt, ["beads", "tasks", "claim", "abc", "builder-1", "--worktree", str(tmp_path / "wt")]).exit_code == 0
+    assert invoke(rt, ["work", "claim", "abc", "builder-1", "--worktree", str(tmp_path / "wt")]).exit_code == 0
     assert f"worktree=mini:{(tmp_path / 'wt').resolve()}" in bd(c, "update")[-1]
     review = at("review", metadata={**good()["metadata"], "worktree": TREE})
     c = world([review])
     rt = app_runtime(tmp_path, c, core_repo_dir=str(tmp_path / "core"))
-    assert invoke(rt, ["beads", "tasks", "pr", "abc", "12", "merged"]).exit_code == 0
+    assert invoke(rt, ["work", "pr", "abc", "12", "merged"]).exit_code == 0
     merged = bd(c, "update")[-1]
     assert "phase:shipped" in merged and merged[merged.index("--unset-metadata") + 1] == "worktree"
-    assert invoke(rt, ["beads", "tasks", "pr", "abc", "12", "open"]).exit_code == 0
+    assert invoke(rt, ["work", "pr", "abc", "12", "open"]).exit_code == 0
     assert "--unset-metadata" not in bd(c, "update")[-1]  # review keeps it
     assert invoke(rt, ["work", "done", "abc", "live in 0.9.58"]).exit_code == 0
     assert "--unset-metadata" in bd(c, "update")[-1] and bd(c, "close")

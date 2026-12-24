@@ -1,4 +1,4 @@
-"""`sm work tasks ...`, `sm work refill` and `sm doc checkpoint`. The refill helpers' assertions are the former
+"""`sm work ...`, `sm work refill` and `sm doc checkpoint`. The refill helpers' assertions are the former
 tests'; the tracker (bd) and GitHub are the fake process runner's: no bead is created, changed or closed."""
 
 import json
@@ -64,17 +64,16 @@ def test_add_with_owner_writes_the_ask_row_and_the_confirmation_and_still_prints
     assert (tmp_path / "AGENTS.md").read_text() == "no table\n"
 
 
-def test_note_pr_claim_due_set_and_done_call_the_tracker_with_the_time_and_the_full_id(tmp_path):
+def test_note_pr_claim_and_done_call_the_tracker_with_the_time_and_the_full_id(tmp_path):
     stamp = time.strftime("%H:%M", time.localtime(NOW))
     rows = [{"id": "heinzel-management-abc", "labels": ["due-20261112-0900", "ui"]}]
     c = world(rows)
     c.on(["bd", "show"], lambda argv: ok([{"id": argv[2], "labels": ["phase:idea"], "status": "open"}]))
     rt = app_runtime(tmp_path, c)
     assert invoke(rt, ["work", "note", "abc", "root cause found"]).stdout == "updated heinzel-management-abc\n"
-    invoke(rt, ["beads", "tasks", "pr", "heinzel-management-abc", "796", "merged"])
-    invoke(rt, ["beads", "tasks", "pr", "abc", "797"])
-    invoke(rt, ["beads", "tasks", "claim", "abc", "builder-1", "--due", "2026-11-13 09:00"])
-    assert invoke(rt, ["beads", "tasks", "due-set", "abc", "11:45"]).stdout == "ok\n"
+    invoke(rt, ["work", "pr", "heinzel-management-abc", "796", "merged"])
+    invoke(rt, ["work", "pr", "abc", "797"])
+    invoke(rt, ["work", "claim", "abc", "builder-1", "--due", "2026-11-13 09:00"])
     assert invoke(rt, ["work", "done", "abc", "live in 0.9.40"]).stdout == "closed heinzel-management-abc\n"
     calls = [call for call in bd(c) if call[1] != "export"]  # the export for the reads follows every write
     assert ["bd", "update", "heinzel-management-abc", "--append-notes", f"{stamp} root cause found"] in calls
@@ -86,7 +85,6 @@ def test_note_pr_claim_due_set_and_done_call_the_tracker_with_the_time_and_the_f
     assert has("bd", "update", "heinzel-management-abc", "--remove-label", "phase:idea", "--add-label", "phase:building", "--status", "in_progress", "--assignee", "builder-1")
     assert ["bd", "label", "remove", "heinzel-management-abc", "due-20261112-0900"] in calls
     assert ["bd", "update", "heinzel-management-abc", "--due", time.strftime("%Y-%m-%dT%H:%M:00Z", time.gmtime(time.mktime((2026, 11, 13, 9, 0, 0, 0, 0, -1))))] in calls
-    assert any(call[:3] == ["bd", "update", "heinzel-management-abc"] and call[3] == "--due" and call[4].endswith(":45:00Z") for call in calls)
     assert calls[-2:] == [["bd", "update", "heinzel-management-abc", "--remove-label", "phase:idea"], ["bd", "close", "heinzel-management-abc", "--force", "--reason", "live in 0.9.40"]]
     assert invoke(rt, ["work", "done", "abc", " "]).exit_code == 2
 
@@ -96,7 +94,7 @@ def test_the_steps_of_an_issue_are_in_the_flow_record(tmp_path):
     c.on(["bd", "show"], lambda argv: ok([{"id": argv[2], "labels": ["phase:idea"], "status": "open"}]))
     rt = app_runtime(tmp_path, c)
     invoke(rt, ["work", "add", "Logo is cut off on phones", *FULL, "--via", "owner", "--source", "#796"])
-    invoke(rt, ["beads", "tasks", "claim", "abc", "builder-1"])
+    invoke(rt, ["work", "claim", "abc", "builder-1"])
     invoke(rt, ["work", "done", "abc", "live in 0.9.40"])
     lines = flow_record.lines()
     assert [(row["step"], row["bead"]) for row in lines] == [("asked", "xy9"), ("building", "abc"), ("closed", "abc")]
@@ -119,10 +117,10 @@ def test_done_refuses_a_partial_id_that_the_tracker_resolves_to_another_bead_and
     assert [call[:3] for call in bd(c)][-2:] == [["bd", "close", "heinzel-management-abc"], ["bd", "export"]]
 
 
-def test_note_pr_claim_and_due_set_refuse_a_partial_id_and_change_nothing(tmp_path):
+def test_note_pr_and_claim_refuse_a_partial_id_and_change_nothing(tmp_path):
     """729d: like done, every writer checks the exact id before bd changes a bead."""
-    for argv in (["work", "note", "abc", "x"], ["beads", "tasks", "pr", "abc", "797"],
-                 ["beads", "tasks", "claim", "abc", "builder-1", "--due", "11:45"], ["beads", "tasks", "due-set", "abc", "11:45"]):
+    for argv in (["work", "note", "abc", "x"], ["work", "pr", "abc", "797"],
+                 ["work", "claim", "abc", "builder-1", "--due", "11:45"]):
         c = world([{"id": "heinzel-management-abcd", "labels": ["due-20261112-0900"]}])
         c.on(["bd", "show"], ok([{"id": "heinzel-management-abcd"}]))
         done = invoke(app_runtime(tmp_path, c), argv)
@@ -140,11 +138,6 @@ def failing_at(prefix):
     return c
 
 
-def verb(args):
-    """The visible verb where there is one (`sm work add|note|done|show`); claim, pr and due-set have none yet."""
-    return ["work", "list" if args[0] == "ls" else args[0], *args[1:]] if args[0] in ("add", "note", "done", "show", "ls") else ["beads", "tasks", *args]
-
-
 def test_every_write_refuses_with_the_trackers_message_when_bd_fails_and_writes_nothing_after_it(tmp_path):
     (tmp_path / "AGENTS.md").write_text(TABLE)
     cases = [
@@ -155,15 +148,12 @@ def test_every_write_refuses_with_the_trackers_message_when_bd_fails_and_writes_
         (["bd", "update"], ["claim", "abc", "builder", "--due", "10:00"]),
         (["bd", "list"], ["claim", "abc", "builder", "--due", "10:00"]),
         (["bd", "label", "remove"], ["claim", "abc", "builder", "--due", "10:00"]),
-        (["bd", "list"], ["due-set", "abc", "10:00"]),
-        (["bd", "label", "remove"], ["due-set", "abc", "10:00"]),
-        (["bd", "update"], ["due-set", "abc", "10:00"]),
         (["bd", "show"], ["done", "abc", "verified live"]),
         (["bd", "close"], ["done", "abc", "verified live"]),
     ]
     for prefix, args in cases:
         c = failing_at(prefix)
-        done = invoke(app_runtime(tmp_path, c), verb(args))
+        done = invoke(app_runtime(tmp_path, c), ["work", *args])
         assert done.exit_code == 1 and done.stdout == "", (prefix, args)
         assert 'Error: no issue found matching "nope"' in done.stderr and "exit 1" in done.stderr, (prefix, args)
         failed = next(i for i, call in enumerate(c.calls) if call[:len(prefix)] == prefix)
@@ -171,7 +161,7 @@ def test_every_write_refuses_with_the_trackers_message_when_bd_fails_and_writes_
     assert (tmp_path / "AGENTS.md").read_text() == TABLE  # no ask row for a bead that was not created
     c = world()
     c.on(["bd", "list"], ok("not json"))
-    done = invoke(app_runtime(tmp_path, c), ["beads", "tasks", "due-set", "abc", "10:00"])
+    done = invoke(app_runtime(tmp_path, c), ["work", "claim", "abc", "builder", "--due", "10:00"])
     assert done.exit_code == 1 and "not JSON" in done.stderr and not [call for call in c.calls if call[1] == "label"]
     c = world()
     c.on(["bd", "show"], FAIL)
@@ -194,16 +184,16 @@ def test_add_refuses_when_bd_prints_no_bead_id_and_writes_no_ask_row(tmp_path):
 
 def test_ids_that_are_not_of_the_projects_form_are_refused_before_bd_runs(tmp_path):
     for bad in ("", "ab", "heinzel-management-", "ABC", "abc def", "abc;rm", "heinzel-management-abc.x", "a" * 13):
-        for args in (["note", bad, "x"], ["claim", bad, "a"], ["due-set", bad, "10:00"], ["pr", bad, "1"], ["done", bad, "evidence"], ["show", bad]):
+        for args in (["note", bad, "x"], ["claim", bad, "a"], ["pr", bad, "1"], ["done", bad, "evidence"], ["show", bad]):
             c = world()
-            done = invoke(app_runtime(tmp_path, c), verb(args))
+            done = invoke(app_runtime(tmp_path, c), ["work", *args])
             assert done.exit_code == 2 and "not a bead id" in done.stderr and not c.calls, (bad, args)
     c = world()
     assert invoke(app_runtime(tmp_path, c), ["work", "note", "heinzel-management-uz3c.3", "x"]).exit_code == 0
     assert [call[2] for call in c.calls if call[1] == "update"] == ["heinzel-management-uz3c.3"]
 
 
-def test_due_ls_and_show_only_read(tmp_path):
+def test_list_and_show_only_read(tmp_path):
     soon = time.strftime("due-%Y%m%d-%H%M", time.localtime(NOW + 1800))
     past = time.strftime("due-%Y%m%d-%H%M", time.localtime(NOW - 1800))
     rows = [{"id": "heinzel-management-aaa", "priority": 1, "assignee": "builder-with-a-long-name", "labels": [soon], "title": "soon"},
@@ -211,8 +201,7 @@ def test_due_ls_and_show_only_read(tmp_path):
             {"id": "heinzel-management-ccc", "labels": ["due-20991231-2359", "due-bad-label-xxxxx"], "title": "far"}, {"id": "heinzel-management-ddd", "title": "none"}]
     c = world(rows)
     rt = app_runtime(tmp_path, c)
-    due = invoke(rt, ["beads", "tasks", "due"]).stdout.splitlines()
-    assert [line.split()[0] for line in due] == ["OVERDUE", "due"] and "bbb" in due[0] and "aaa" in due[1] and "builder-with-a-l " in due[1]
+    assert "builder-with-a-l " in invoke(rt, ["work", "list"]).stdout
     listed = beads.TaskList.model_validate(json.loads(invoke(rt, ["--format", "json", "work", "list", "all"]).stdout))
     assert [row.bead for row in listed.rows] == ["aaa", "bbb", "ccc", "ddd"] and listed.rows[3].due == ""
     assert invoke(rt, ["work", "list", "ready"]).stdout.splitlines()[3].startswith("ddd   P? -")

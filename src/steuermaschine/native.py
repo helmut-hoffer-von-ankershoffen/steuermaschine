@@ -35,7 +35,7 @@ from . import WAITING
 from .engine import Refuse, Wait
 from .helpdoc import H
 from .protocols import Providers
-from .surface import Default, Renamed, Surface, Verb  # the visible surface, declared next to Group and Alias
+from .surface import Default, Renamed, Surface, Verb  # the visible surface, declared next to Group
 
 F = TypeVar("F", bound=Callable[..., Any])
 
@@ -167,17 +167,6 @@ class Group:
     help: str
 
 
-@dataclass(frozen=True)
-class Alias:
-    """A second name for a command group: `Alias("work", "beads")` mounts the group `beads` as `work` as well. The
-    commands are the same objects, so the writers' lock and the help are the original's.
-    `Alias("work focus", "focus")` mounts a group below an alias that was declared before it."""
-
-    path: str
-    target: str
-    help: str = ""
-
-
 def native(path: str, *, help: str, writes: bool = False, tick: bool = False, replaces: tuple[str, ...] = (), writes_if: str = "") -> Callable[[F], F]:
     def mark(fn: F) -> F:
         setattr(fn, "__sm_native__", NativeCommand(" ".join(path.split()), fn, help, writes, tick, writes_if, tuple(replaces)))  # noqa: B010
@@ -187,11 +176,11 @@ def native(path: str, *, help: str, writes: bool = False, tick: bool = False, re
 
 
 def collect(*modules: Any) -> list[Any]:
-    """Every `@native` function and every `Group`, `Alias` and surface object (or list of renames) in the given modules."""
+    """Every `@native` function and every `Group` and surface object (or list of renames) in the given modules."""
     out = []
     for module in modules:
         for value in vars(module).values():
-            if isinstance(value, Group | Alias | Surface | Verb | Renamed | Default):
+            if isinstance(value, Group | Surface | Verb | Renamed | Default):
                 out.append(value)
             elif isinstance(value, list) and value and all(isinstance(v, Renamed | Verb) for v in value):
                 out += value
@@ -309,29 +298,6 @@ def build(commands: list[Any], rt: Any, emit: Callable[..., Any], fail: Callable
         group_for(words[:-1]).command(words[-1], help=cmd.help, short_help=cmd.help.replace("\b", "").strip().splitlines()[0],
                                       context_settings=ctx_settings)(_command(cmd, rt, emit, fail))
     return app
-
-
-def mount_aliases(root: Any, commands: list[Any]) -> None:
-    """Mount every `Alias` in `commands` on the Click group `root`, in the order given. A target that is missing is skipped."""
-    import copy
-
-    for alias in (c for c in commands if isinstance(c, Alias)):
-        target = root.commands.get(alias.target)
-        if target is None or not hasattr(target, "commands"):
-            continue
-        *parents, name = alias.path.split()
-        parent = root
-        for word in parents:
-            parent = parent.commands.get(word)
-            if parent is None or not hasattr(parent, "commands"):
-                break
-        else:
-            twin = copy.copy(target)
-            twin.name, twin.commands = name, dict(target.commands)
-            if alias.help:
-                twin.help = alias.help
-                twin.short_help = alias.help.replace("\b", "").strip().splitlines()[0]
-            parent.commands[name] = twin
 
 
 def _group_command(run: Callable[..., Any]) -> Callable[..., Any]:

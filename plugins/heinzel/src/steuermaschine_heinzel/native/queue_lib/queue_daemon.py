@@ -1679,7 +1679,7 @@ def fix_forward_check(number: str, mapping: list[dict], reviewed: bool, guard_pa
                 continue
             other = (view.get("title") or "") + "\n" + (view.get("body") or "")
         if not (names_bead(other, bead) or re.search(rf"\bPR #{pr}\b", bead_text)):
-            problems.append(("refuse", f"#{pr} does not address {bead}: name the bead in the PR body or `sm work tasks pr {bead.removeprefix('heinzel-management-')} {pr}`"))
+            problems.append(("refuse", f"#{pr} does not address {bead}: name the bead in the PR body or `sm work pr {bead.removeprefix('heinzel-management-')} {pr}`"))
     if reason := release_active():
         problems.append(("hold", reason))
     return problems, facts

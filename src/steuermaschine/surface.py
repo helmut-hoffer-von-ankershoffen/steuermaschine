@@ -1,10 +1,10 @@
 """The visible surface: the few commands a caller types, mounted over the whole tree, which keeps working underneath.
 
-A plugin declares it with four kinds of objects in its native list (next to `Group` and `Alias`):
+A plugin declares it with four kinds of objects in its native list (next to `Group`):
 
     Surface(verbs=(("check [WORKTREE]", "run the cheap checks"), ...), visible=("check", "work", "work add", ...))
-    Verb("work add", "beads tasks add")          # the same command, mounted at a new visible path
-    Renamed("beads tasks add", "work add")       # the old name becomes a stub that names the new one
+    Verb("next", "go")                           # the same command, mounted at a new visible path
+    Renamed("review list", "review next")        # the old name becomes a stub that names the new one
     Default("release", "resume", empty="train status")   # `sm release 1.2.3` runs `sm release resume 1.2.3`
 
 `apply` changes the built Click tree in place, in this order: mount the verbs (copies, so a hidden old path and a
@@ -267,7 +267,7 @@ def apply(root: Any, items: Iterable[Any], writes: dict[str, bool], fail: Callab
         twin.name, twin.hidden = name, False
         _group(root, parents).commands[name] = twin
     for rename in renames:  # 2. stubs at the old paths
-        if not rename.stub or (old := find(root, rename.old)) is None or getattr(old, "sm_stub", False):  # an alias shares the stub
+        if not rename.stub or (old := find(root, rename.old)) is None:
             continue
         path, fixed = split_new(rename.new, root)
         target = find(root, path)
@@ -276,7 +276,6 @@ def apply(root: Any, items: Iterable[Any], writes: dict[str, bool], fail: Callab
         *parents, name = rename.old.split()
         read_only = (not writes[f"{prog} {rename.old}"]) if f"{prog} {rename.old}" in writes else bool(READ_ONLY.search(old.help or ""))
         stub = read_stub(target, name, rename.new, fixed, prog, rename.old, echo, read_only) if read_only or rename.runs else write_stub(name, rename.new, prog, rename.old, fail, context)
-        stub.sm_stub = True
         _group(root, parents).commands[name] = stub
     for default in defaults:  # 3. a group that runs a default subcommand
         if (group := find(root, default.group)) is not None:

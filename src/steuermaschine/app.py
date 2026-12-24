@@ -1053,7 +1053,6 @@ def command_tree(rt: Runtime) -> Any:
     if native_app is not None:  # after the Typer apps: a native command replaces whatever has its path; groups merge
         built = typer.main.get_command(native_app)
         _merge_deep(root, built)
-        native_mod.mount_aliases(root, natives(rt))
         rt.plugin_paths |= {c.path.split()[0] for c in (rt.plugin.native(rt.settings) if rt.plugin else []) if hasattr(c, "fn")} - RESERVED
     project_line = f"Project: {rt.project.name} (plugin {rt.project.plugin})" if rt.project else ""
     surface.apply(root, natives(rt), _declared_writes(rt), fail, typer.echo, PROG, project_line)  # the visible verbs, stubs, the resolver
