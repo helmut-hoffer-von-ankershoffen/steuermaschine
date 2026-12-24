@@ -246,6 +246,33 @@ def test_a_cut_ends_when_main_cannot_be_fetched(tool, home, repos, monkeypatch):
     assert runs and git(work, "rev-parse", "main", "app-v1").split() == [git(seed, "rev-parse", "main")] * 2, "main and its tags, as `git pull` brought them"
 
 
+ASKED = "error: git fetch failed, asked 3 times: {}; nothing was changed, run the same command later\n"
+SILENT, LOCKED = ASKED.format("timed out after 300 s"), ASKED.format("error: cannot lock ref 'refs/tags/v0.9.16': Unable to create '/c/.git/refs/tags/v0.9.16.lock': File exists.")
+
+
+@pytest.mark.parametrize(("code", "err", "held", "ends"), [
+    (75, f"sm gate: acquired after 0s\n{SILENT}", False, 75), (75, SILENT, True, 1),  # the freeze of another command stands: that has to be heard
+    (75, LOCKED, False, 1), (75, f"sm gate: timed out\n{LOCKED}", False, 1),  # it stays until somebody removes the lock
+    (75, "sm gate: no slot\n", False, 1), (1, SILENT, False, 1)])
+def test_a_release_script_without_an_answer_ends_with_75_only_when_main_is_open(tool, home, repos, monkeypatch, code, err, held, ends):
+    """Core's release.sh fetches the tags before it changes anything, and gives up with 75."""
+    rel = tool(RELEASE)
+    rel.precut_release_pr = rel.real_precut_release_pr
+    wire(rel, monkeypatch, ["- feat: one (#12)"], tag="v0.9.17")
+    driven(rel, monkeypatch, "0.9.17", [], lambda *a: pytest.fail("a PR of nothing"))
+    monkeypatch.setattr(rel.wire, "run", subprocess.run)
+    monkeypatch.setattr(rel, "run_release_script", lambda work, bump, intro: subprocess.CompletedProcess([], code, "", err))
+    if held:
+        rel.paths()[0].parent.mkdir(parents=True, exist_ok=True)
+        rel.paths()[0].touch()
+    done, notes = through_sm(rel, monkeypatch, home, "0.9.17", "--intro", "Intro")
+    assert (done, rel.hzlib.merge_frozen(), len(notes)) == (ends, held, ends == 1)
+    assert git(repos[2], "for-each-ref", "--format=%(refname:short)", "refs/heads") == "main"
+    if notes:  # any other failure can have left a branch
+        said = next((line for line in err.splitlines() if line.startswith("error: ")), "").removeprefix("error: ")
+        assert (f"nothing was cut: {said}" if code == 75 and said else "local branch and files were preserved") in notes[0]
+
+
 def test_a_cut_ends_when_main_of_the_checkout_went_its_own_way(tool, home, repos, monkeypatch):
     rel = tool(RELEASE)
     seed, origin, work = repos
