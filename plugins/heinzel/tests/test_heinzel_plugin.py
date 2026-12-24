@@ -62,7 +62,7 @@ def test_the_rows_the_core_serves_carry_the_flag_in_the_tool_map_itself():
 
 def test_tools_gaps_counts_the_project_pipelines_as_ported():
     r = rt()
-    assert {"head admit", "release cut"} <= {f"{pl.subject} {pl.verb}" for pl in r.pipelines()}
+    assert {"head admit"} == {f"{pl.subject} {pl.verb}" for pl in r.pipelines()}
     gaps = invoke(r, ["tools", "gaps"]).stdout
     assert "MISSING hz-focused-admit" not in gaps and "0 missing" in gaps
     where = invoke(r, ["tools", "where", "hz-focused-admit"])

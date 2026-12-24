@@ -289,11 +289,10 @@ def test_hosted_registration_needs_independent_scoped_verdict_and_matching_base(
     world = World(files=["uv.lock"])
     tree = "c" * 40
     digest = protected.record({"uv.lock": blob("uv.lock")})[0]
-    from steuermaschine_heinzel.native.release_lib import exact_queue
-    from steuermaschine_heinzel.pipelines import full_ci
+    from steuermaschine_heinzel.native.release_lib import exact_queue, release_scope
 
     monkeypatch.setattr(exact_queue, "source_producers", lambda *args: ("1.2.3", {"source-builder"}))
-    monkeypatch.setattr(full_ci, "validate_generated_release", lambda *args: {})
+    monkeypatch.setattr(release_scope, "validate_generated_release", lambda *args: {})
     evidence = dict(head=HEAD, base=MAIN, tree=tree, run_id=1234, run_attempt=1, job_count=40)
     monkeypatch.setattr(candidate_policy, "verify_pr", lambda number: evidence)
     monkeypatch.setattr(hzlib, "gh", world)

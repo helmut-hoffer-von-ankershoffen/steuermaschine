@@ -111,11 +111,11 @@ class Words:
         return f"sm focus {verb}" + (f" {q(worktree)}" if worktree is not None else "")
 
     def rehearse(self, rest: str, typed: bool = True) -> str:
-        return "sm release cut --help"  # no rehearsal any more
+        return "sm release drive --help"  # no rehearsal any more
 
     def cut(self, version: str = "") -> str:
-        """The cut of the next version: `sm release cut VERSION` (the pipeline needs the exact version)."""
-        return f"sm release cut {version or 'VERSION'}"
+        """The next release, by its exact version."""
+        return f"sm release drive {version or 'VERSION'}"
 
     def pipeline(self, subject: str, verb: str, arg: str) -> str:
         return f"sm {subject} {verb} {q(arg)}"

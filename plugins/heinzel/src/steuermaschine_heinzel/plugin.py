@@ -13,7 +13,6 @@ from pydantic import BaseModel, ConfigDict, Field
 from steuermaschine import API_VERSION
 from steuermaschine.hookspecs import hookimpl
 
-from .native.admission import AdmissionSettings
 from .native.affected import SelectSettings
 from .native.agents import AgentsSettings
 from .native.alarm_lib.asks import AskAlarmSettings
@@ -60,10 +59,9 @@ from .native.tick import TickSettings
 from .native.train import TrainSettings
 from .native.updater_hold import UpdaterHoldSettings
 from .native.why import WhySettings
-from .native.window import WindowSettings
 
 
-class HeinzelSettings(AdmissionSettings, WindowSettings, AgentsSettings, AskAlarmSettings, AsksSettings, AutoReviewSettings, BackfillSettings, BriefSettings, CheckSettings, CiOpsSettings, CiSettings, CombineSettings, CoordSettings, DaemonSettings, DispatchSettings, FlakesSettings, GallerySettings, GoSettings, GuardsSettings, HandoffSettings, IosSettings, LeakwatchSettings, LoadguardSettings, LockSettings, LoopsSettings, MeasureSettings, MergeTierSettings, MiniSettings, PerformanceSettings, PreflightSettings, QueueSettings, RcTimerSettings, RedBuilderSettings, RefillSettings, ReleaseSettings, ReleaseWatchSettings, RunnersApplySettings, SelectSettings, ShipSettings, SkillsSettings, StallWakeSettings, StatusSettings, SuiteSettings, TagPluginSettings, TickSettings, TrainSettings, UpdaterHoldSettings, WhySettings, BaseModel):
+class HeinzelSettings(AgentsSettings, AskAlarmSettings, AsksSettings, AutoReviewSettings, BackfillSettings, BriefSettings, CheckSettings, CiOpsSettings, CiSettings, CombineSettings, CoordSettings, DaemonSettings, DispatchSettings, FlakesSettings, GallerySettings, GoSettings, GuardsSettings, HandoffSettings, IosSettings, LeakwatchSettings, LoadguardSettings, LockSettings, LoopsSettings, MeasureSettings, MergeTierSettings, MiniSettings, PerformanceSettings, PreflightSettings, QueueSettings, RcTimerSettings, RedBuilderSettings, RefillSettings, ReleaseSettings, ReleaseWatchSettings, RunnersApplySettings, SelectSettings, ShipSettings, SkillsSettings, StallWakeSettings, StatusSettings, SuiteSettings, TagPluginSettings, TickSettings, TrainSettings, UpdaterHoldSettings, WhySettings, BaseModel):
     """The table [heinzel]. Every field can also be set as SM_HEINZEL__<FIELD> in the environment.
     Each area adds its fields as a mixin in its own module and is listed in the bases here."""
 

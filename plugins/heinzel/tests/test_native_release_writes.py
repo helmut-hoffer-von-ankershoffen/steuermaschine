@@ -359,14 +359,6 @@ def test_every_typed_option_becomes_the_step_runners_argument(tmp_path, monkeypa
     assert typed(rt, monkeypatch, *bound)[0] == ["0.9.41", "--drop-candidate", *bound[2:]]
 
 
-def test_adopt_refuses_an_existing_native_cut_receipt(tmp_path, monkeypatch):
-    gh = FakeGh()
-    rt = make(tmp_path, monkeypatch, gh)
-    rt.providers.store.save(area.CUT_KIND, "0.9.41", {"version": "0.9.41"})
-    out = invoke(rt, ["release", "drop", "0.9.41", "--reason", "candidate failed", "--close-pr", "--adopt-pr", "820", "--adopt-head", "b" * 40])
-    assert out.exit_code != 0 and "release cut state exists" in out.stderr and gh.calls == []
-
-
 def test_a_combination_the_step_runner_refuses_is_a_refusal_with_exit_2_and_nothing_written(tmp_path, monkeypatch):
     gh = FakeGh()
     rt = make(tmp_path, monkeypatch, gh)
@@ -431,28 +423,6 @@ def test_drop_of_the_real_pretag_receipt_in_text_and_json(tmp_path, monkeypatch)
             assert lines[1].startswith("note: other merge holds remain")
 
 
-def test_a_drop_archives_the_cut_state_so_a_later_cut_starts_fresh(tmp_path, monkeypatch):
-    gh = FakeGh()
-    gh.on("api graphql", {"data": {"repository": {"ref": None, "branch": None, "release": None, "pullRequests": {"nodes": []}}}})
-    gh.on("actions/runs?branch=release/v0.9.40", {"total_count": 0, "workflow_runs": []})
-    rt = make(tmp_path, monkeypatch, gh)
-    pypi(monkeypatch, {})
-    receipt = json.loads((REAL / "receipt-0.9.40-pretag.json").read_text())
-    shutil.copy(REAL / "receipt-0.9.40-pretag.json", statedir.root() / "release.json")
-    (statedir.root() / "release-holds").mkdir(mode=0o700)
-    (statedir.root() / "release-holds" / receipt["freeze_token"]).write_text("0.9.40")
-    cut = {"key": "0.9.40", "steps": {"admit prepare": {"status": "done", "detail": "prepared 71d394adb248"}}, "inputs": {"packet": "/p/packet.json"}}
-    rt.providers.store.save(area.CUT_KIND, "0.9.40", cut)
-    rt.providers.store.save(area.CUT_KIND, "0.9.41", {"key": "0.9.41"})  # another version's cut: untouched
-    out = invoke(rt, ["--format", "json", "release", "drop", "0.9.40", "--reason", "candidate red twice; cut again after the fix"])
-    assert out.exit_code == 0, out
-    doc = area.ReleaseDrop.model_validate(json.loads(out.stdout))
-    assert rt.providers.store.load(area.CUT_KIND, "0.9.40") is None and rt.providers.store.load(area.CUT_KIND, "0.9.41") == {"key": "0.9.41"}
-    key = doc.cut_state_archived.removeprefix(area.CUT_ARCHIVE_KIND + "/")
-    assert doc.cut_state_archived.startswith(area.CUT_ARCHIVE_KIND + "/0.9.40-") and rt.providers.store.load(area.CUT_ARCHIVE_KIND, key) == cut
-    assert any("a later cut starts fresh" in line for line in doc.lines)
-
-
 @pytest.mark.parametrize(("change", "expected"), [
     ({}, ""),
     ({"merge_route": "unknown"}, "steps after the tag"),
@@ -499,13 +469,6 @@ def test_drop_accepts_only_the_exact_reviewed_pretag_receipt(tmp_path, monkeypat
         assert not gh.writes()
 
 
-def test_a_refused_drop_leaves_the_cut_state_alone(tmp_path, monkeypatch):
-    rt = make(tmp_path, monkeypatch, FakeGh())
-    rt.providers.store.save(area.CUT_KIND, "0.9.40", {"key": "0.9.40"})
-    out = invoke(rt, ["release", "drop", "0.9.40", "--reason", "candidate red twice; cut again after the fix"])
-    assert out.exit_code != 0 and rt.providers.store.load(area.CUT_KIND, "0.9.40") == {"key": "0.9.40"}
-
-
 def test_a_resume_is_refused_while_a_drop_is_recorded_but_unfinished(tmp_path, monkeypatch):
     rt = make(tmp_path, monkeypatch, FakeGh())
     (statedir.root() / "release.json").write_text(json.dumps({"version": "0.9.41", "freeze_token": "b" * 32, "drop": {"version": "0.9.41"}}))
@@ -513,7 +476,7 @@ def test_a_resume_is_refused_while_a_drop_is_recorded_but_unfinished(tmp_path, m
     assert out.exit_code == 1 and "a drop of 0.9.41 is recorded but unfinished; finish it first with `sm release drop 0.9.41 --reason ...`" in out.stdout
 
 
-def test_the_steps_exposed_for_a_pipeline_are_the_runners_steps_in_its_order(tmp_path, monkeypatch):
+def test_the_runner_takes_its_steps_in_this_order(tmp_path, monkeypatch):
     import inspect
 
     from steuermaschine.native import NativeRuntime, using
@@ -521,14 +484,12 @@ def test_the_steps_exposed_for_a_pipeline_are_the_runners_steps_in_its_order(tmp
     rt = make(tmp_path, monkeypatch, FakeGh())
     with using(NativeRuntime(rt.providers, rt.settings, rt.project)):
         module = area.runner()
-    assert module.hzlib.sleep == rt.providers.clock.sleep  # a pipeline's waits sleep on the clock provider too
-    for _name, done, act in area.CUT_STEPS:
-        assert all(callable(getattr(module, function)) for function in (*done, *act)), _name
+    assert module.hzlib.sleep == rt.providers.clock.sleep  # its waits sleep on the clock provider
     core = inspect.getsource(module.freeze_to_release_pr) + inspect.getsource(module.release_core)  # in the runner's order
     places = [core.index(marker) for marker in ('step("freeze"', 'step("main gate (train path)"', 'step("main tip green"', 'step("release PR open"',
                                                 'step("previous release accepted"', 'step("release PR merged"', 'step("tag"', "lift_freeze_at_tag(", 'step("release published"',
                                                 "pypi_step(", "compose_step(", "acceptance_step(", "verdict(run_id)")]
-    assert places == sorted(places) and len(places) == len(area.CUT_STEPS)
+    assert places == sorted(places)
     for function in ("acquire_global_lock", "route_to_tail", "free_global_lock", "free_tail_lock", "tail_receipt", "state", "remember"):
         assert callable(getattr(module, function))
 

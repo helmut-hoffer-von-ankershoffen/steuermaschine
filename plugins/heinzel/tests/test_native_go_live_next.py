@@ -47,9 +47,9 @@ def test_report_checks_next_then_and_also_against_the_running_tree(monkeypatch):
                "also_items": [{"phase": "PR #1", "next": "sm queue why 1", "waiting_on": ""}, {"phase": "PR #2", "next": "sm release open 0.9.40", "waiting_on": ""}]}
     monkeypatch.setattr(area.rules, "decide", lambda *a, **k: dict(decided))
     result = area.report({"prs": []}, 0.0, commands=ROWS)
-    assert result.next.startswith("missing: `sm release`")  # `release cut` is written as `release`, a group without a default here
+    assert result.next.startswith("missing: `sm release drive`")  # what `release cut` is called today, not in this small tree
     assert result.then == decided["then"]
     assert [a.next for a in result.also] == ["sm why 1", "missing: `sm release open 0.9.40` is not a visible command; nothing to run for it now (sm why)"]
-    assert area.report({"prs": []}, 0.0).next == "sm release"  # outside a running tree only the old names are translated
+    assert area.report({"prs": []}, 0.0).next == "sm release drive"  # outside a running tree only the old names are translated
 
 

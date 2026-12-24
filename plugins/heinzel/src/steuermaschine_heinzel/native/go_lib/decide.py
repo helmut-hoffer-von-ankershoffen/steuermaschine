@@ -36,12 +36,6 @@ def next_patch(version: str) -> str:
     return ".".join([*parts[:-1], str(int(parts[-1]) + 1)]) if len(parts) == 3 and all(p.isdigit() for p in parts) else ""
 
 
-def released(run: dict, latest: str) -> bool:
-    """A release run whose version is the latest release or older."""
-    arg = str(run.get("arg") or run.get("key") or "")
-    return run.get("pipeline") == "release.cut" and bool(latest) and bool(re.fullmatch(r"\d+\.\d+\.\d+", arg)) and version_key(arg) <= version_key(latest)
-
-
 def version_key(text: str) -> tuple[versions.Version, ...]:
     """Order candidates before their final, with missing or malformed focus targets below every version."""
     try:
@@ -282,15 +276,9 @@ def decide(s: dict, now: float, w: Words | None = None, stall_minutes: int = 15)
             items.append(item("apply-running", f"admission apply running (pid {proc['pid']}, {proc['etime']}) for {proc.get('packet', '?')}",
                               None, "idle", f"apply pid {proc['pid']} to print its receipt path; then run {w.go()} again"))
 
-    # 4b. engine pipeline runs (sm head admit, sm release cut): their own state says where they stand
-    history = 0
+    # 4b. engine pipeline runs (sm head admit): their own state says where they stand
     for run in get("pipelines", []):
-        if released(run, latest):  # a cut of a version that is out already: history, never a NEXT
-            history += 1
-            continue
         items.extend(pipeline_items(run, main_sha, w, item))
-    if history:
-        items.append(item("history", f"{history} run(s) of versions that are out are history; their journals keep them"))
 
     # 5. pull requests
     queued = set(queue.get("queued", []))
@@ -485,10 +473,6 @@ def pipeline_items(run: dict, main_sha: str, w: Words, item) -> list[dict]:
         return [item("pipeline-stale", f"{label}: the worktree moved on to {head[:9]}; this run is for an older head", again, "new_head")]
     if main_sha and bound and bound != main_sha and not run.get("external_done"):
         return [item("pipeline-stale", f"{label}: plan stale, main moved {bound[:8]} -> {main_sha[:8]} before the apply", again, "plan_stale")]
-    if status == "refused" and run.get("pipeline") == "release.cut" and "compose" in str(run.get("phase", "")).lower():
-        out = item("pipeline-failed", f"{label}: {run.get('phase')}", w.release_status(), "compose")
-        out["then"] = f"after the fix is published: {run.get('next') or again}"
-        return [out]
     if status == "refused":
         out = item("pipeline-refused", f"{label}: {run.get('phase')}", run.get("next") or again)
         out["trap"] = trap or w.trap("cycle")

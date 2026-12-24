@@ -1,7 +1,7 @@
-"""Pure semantic validator for the generated Core release commit.
+"""Semantic validator for the generated Core release commit: only version edits and changelog prose may differ from its base.
 
-The tracked helper takes immutable blobs from its caller. It never imports the
-release operator, executes candidate Python, or interprets the changelog review.
+`validate` takes immutable blobs from its caller, `validate_generated_release` reads them from a clone. Nothing here
+executes candidate Python or interprets the changelog.
 """
 
 import ast
@@ -9,6 +9,8 @@ from copy import deepcopy
 import json
 import re
 import tomllib
+
+from ..queue_lib import core_policy
 
 # [0-9], not \d: \d matches any Unicode digit; ASCII-only like Core scripts/release_candidate.py
 VERSION = re.compile(r'(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:rc[1-9][0-9]*)?')  # NOSONAR
@@ -156,3 +158,11 @@ def validate(read, raw, version):
     except (KeyError, TypeError, SyntaxError, tomllib.TOMLDecodeError, json.JSONDecodeError) as exc:
         raise ReleaseScopeError('invalid generated release metadata') from exc
     return old, paths
+
+
+def validate_generated_release(clone: str, base: str, head: str, version: str) -> None:
+    """Only generated version edits and changelog prose may differ from the trusted base."""
+    metadata = {side: core_policy.blobs_at(clone, commit, set(SCOPE))
+                for side, commit in (("base", base), ("head", head))}
+    raw = core_policy.git_read(clone, "diff", "--raw", "--no-abbrev", "--no-renames", "--ignore-submodules=none", "-z", base, head, "--")
+    validate(lambda side, path: metadata[side][path], raw, version)

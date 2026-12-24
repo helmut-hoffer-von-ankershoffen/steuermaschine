@@ -216,13 +216,6 @@ def focus_entries(root: Path) -> list[dict]:
     return [e for e in data["entries"] if isinstance(e, dict) and e.get("worktree")]
 
 
-def admission_receipt_heads(root: Path) -> list[str]:
-    """Heads with a focused admission receipt (hz-focused-admission-receipts/head-<sha>-*.json). Raises OSError when
-    the directory is missing."""
-    names = os.listdir(root / "focused-admission-receipts")
-    return sorted({m[1] for n in names if (m := re.match(r"head-([0-9a-f]{40})-", n))})
-
-
 def next_claims(root: Path, now: float) -> dict:
     """hz-next-claims.json: {key: {owner, until, at}}, only the live claims (the next-actions tool wrote them)."""
     data = _json_or(root / "next-claims.json", {})

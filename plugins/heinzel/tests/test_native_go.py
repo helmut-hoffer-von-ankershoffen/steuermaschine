@@ -197,7 +197,6 @@ def test_go_shows_the_installed_candidate_when_its_final_is_published():
     report = rules.decide(state(mini={"cli": "0.9.39rc2"}), NOW)
     assert report["kind"] == "published-not-live" and "Mini still on 0.9.39rc2" in report["phase"]
     assert rules.decide(state(mini={"cli": "0.9.40rc1"}), NOW)["kind"] == "idle"
-    assert not rules.released({"pipeline": "release.cut", "arg": "0.9.39"}, "0.9.39rc2")
 
 
 def test_go_version_order_keeps_normalized_tags_and_missing_focus_targets():
@@ -209,8 +208,8 @@ def test_go_version_order_keeps_normalized_tags_and_missing_focus_targets():
 def test_idle_cut_ready_and_the_review_wait():
     assert rules.decide(state(), NOW)["kind"] == "idle"
     cut = rules.decide(state(since_tag={"count": 3}), NOW)
-    assert cut["kind"] == "cut-ready" and cut["next"] == "sm release cut 0.9.40" and "Consumer pin" in cut["trap"]
-    assert rules.decide(state(since_tag={"count": 3}, tools={"rehearse": True}), NOW)["next"] == "sm release cut 0.9.40"
+    assert cut["kind"] == "cut-ready" and cut["next"] == "sm release drive 0.9.40" and "Consumer pin" in cut["trap"]
+    assert rules.decide(state(since_tag={"count": 3}, tools={"rehearse": True}), NOW)["next"] == "sm release drive 0.9.40"
     review = rules.decide(state(packets=[packet()]), NOW)
     assert review["kind"] == "packet-prepared" and review["next"] is None and "9a" * 32 in review["waiting"] and review["then"].startswith("after the verdict")
 
@@ -380,7 +379,7 @@ def test_go_in_text_through_the_command_tree(tmp_path):
     assert out.exit_code == 0, out
     lines = out.stdout.splitlines()
     assert lines[0] == "ALERT    STALL #801 BLOCKED; sm queue why  (silence: sm alarm ack stall:801)"
-    assert lines[1] == f"PHASE    main {MAIN[:8]} green, 3 commits since v0.9.39, no candidate" and lines[2] == "NEXT     sm release 0.9.40"
+    assert lines[1] == f"PHASE    main {MAIN[:8]} green, 3 commits since v0.9.39, no candidate" and lines[2] == "NEXT     sm release drive 0.9.40"
     assert lines[-1].endswith("s, read-only)") and not OLD.search(out.stdout)
     assert not [argv for argv in commands.calls if argv[0] not in ("git", "gh", "ps", "hz")]
 
@@ -429,7 +428,7 @@ def test_an_alert_acknowledged_with_sm_alarm_ack_no_longer_leads_go():
 def test_go_items_for_the_core_frame_carry_phase_next_and_the_rest(tmp_path):
     rt = runtime_for(tmp_path, scripted(tmp_path))
     items = go_mod.go_items(rt.providers, rt.settings)
-    assert items[0].rank == 10 and items[0].phase.endswith("green, 3 commits since v0.9.39, no candidate") and items[0].next == "sm release 0.9.40"  # the visible verb, as sm go prints it
+    assert items[0].rank == 10 and items[0].phase.endswith("green, 3 commits since v0.9.39, no candidate") and items[0].next == "sm release drive 0.9.40"  # the visible verb, as sm go prints it
 
 
 # ------------------------------------------------------------------ the rehearsal verdict: the store document first, the old file only without one

@@ -120,7 +120,7 @@ def world_of(providers: Any, settings: Any) -> probes.World:
     focus_list = providers.store.load("focus", "list")  # written by `sm focus add|done`
     acks = providers.store.load("alarms", "acks") or {}  # written by `sm alarm ack`
     rehearsal = providers.store.load(probes.REHEARSAL_KIND, probes.REHEARSAL_KEY)  # written by `sm release rehearse` and its daemon
-    runs = [state for kind in probes.PIPELINE_KINDS for state in states(providers.store, kind) if state]  # `sm head admit`, `sm release cut`
+    runs = [state for kind in probes.PIPELINE_KINDS for state in states(providers.store, kind) if state]  # `sm head admit`
     return probes.World(commands=providers.commands, clock=providers.clock, focus_list=focus_list if isinstance(focus_list, dict) else None, acks=dict(acks),
                         rehearsal=rehearsal, runs=runs, requests=(providers.store.load(rc.REQUEST_KIND, rc.REQUEST_KEY) or {}).get("requests") or [],
                         journals=getattr(providers.store, "journals", None),

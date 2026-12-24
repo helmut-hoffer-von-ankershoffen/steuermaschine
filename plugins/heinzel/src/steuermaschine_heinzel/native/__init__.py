@@ -8,7 +8,6 @@ from typing import Any
 from steuermaschine.native import collect
 
 from . import (
-    admission,
     affected,
     agents,
     alarm,
@@ -39,7 +38,6 @@ from . import (
     merge_ready,
     merges,
     mini,
-    packet,
     performance,
     plugin_gallery,
     pr_update,
@@ -53,7 +51,6 @@ from . import (
     refill,
     rejudge,
     release,
-    release_admit,
     release_ci,
     release_drive,
     release_ios,
@@ -79,9 +76,6 @@ from . import (
 )
 
 MODULES: list[Any] = [
-    admission,
-    packet,
-    release_admit,
     affected,
     auto_merge,
     auto_review,

@@ -178,7 +178,6 @@ def test_probe_queue_train_release_holds(tmp_path, monkeypatch):
     w.settings = {"go_pr_actions_file": "~/x.toml"}
     assert "unreadable: bad toml" in probes.probe_holds(w)["files"][-1]
     monkeypatch.setattr(L, "alarm_state", lambda d: {"alarms": 1})
-    monkeypatch.setattr(L, "admission_receipt_heads", lambda d: ["r"])
     assert probes.probe_alarms(w) == {"alarms": 1} and probes.probe_receipts(w) == []
     assert probes.probe_tools(w) == {"rehearse": False, "drop_candidate": True}
 

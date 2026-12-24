@@ -276,13 +276,10 @@ def capture_gate(rel, monkeypatch):
     monkeypatch.setattr(rel, "rejection_guard", lambda v: None)
 
 
-def test_the_cut_pipeline_step_uses_the_rc_gate(rel, home, monkeypatch):
+def test_the_gate_on_the_previous_release_lets_a_candidate_pass_but_no_final(rel, home, monkeypatch):
     rc_world(rel, monkeypatch)
     monkeypatch.setattr(rel, "has_tag", lambda *a: False)
-    (done,) = [done for name, done, _ in area.CUT_STEPS if name == "previous release accepted"]
-    gate = [getattr(rel, function) for function in done if function != "has_tag"]
-    assert [f("1.3.0rc2") for f in gate] == [True]
-    assert [f("1.3.0") for f in gate] == [False]
+    assert rel.previous_ok("1.3.0rc2") is True and rel.previous_ok("1.3.0") is False
 
 
 @pytest.mark.parametrize(("version", "passes"), [("1.3.0rc2", True), ("1.3.0", False)])

@@ -154,11 +154,10 @@ review stops, then waits, then what the plugin adds (`Plugin.go_items`). A wait 
 Every pipeline command prints the same four lines for its own subject, so a coordinator never needs a second
 command to learn what to type next.
 
-### A head and a release, as the Heinzelmännchen plugin defines them
+### A head, as the Heinzelmännchen plugin defines it
 
 ```
-head admit:   preflight -> packet -> prepare -> review (STOP) -> apply* -> push* -> pr* -> queue*
-release cut:  rehearsal -> pins (STOP) -> cut* -> published -> live
+head admit:   check -> full suite -> push -> pr* -> queue*
 ```
 
 and the toy plugin, to show that the engine does not know either:
@@ -379,28 +378,25 @@ Everything Heinzelmännchen-specific. The core has no word of it (`tests/test_co
 | Part | Where | State |
 |---|---|---|
 | Native commands: `head`, `ci`, `queue`, `release`, `daemon`, `mini`, `beads`, `doc`, `gate`, `guard`, `timing`, `lim`, `note`, `status`, `tick`, `why` | `native/<area>.py`, logic in `native/<area>_lib/`; registry `native/__init__.py` | built, live; every command `@native` with a result model |
-| Pipelines `head admit` and `release cut` | `pipelines/head_admit.py`, `pipelines/release_cut.py`, `pipelines/common.py` | built; hidden from help, because `sm release drive VERSION` is the way in today; each step calls a native command through `native.call`, so that command's own writers' lock holds |
+| Pipeline `head admit` (typed as `sm ship`) | `pipelines/head_admit.py`, `pipelines/common.py` | built; each step calls a native command through `native.call`, so that command's own writers' lock holds |
 | Tool map | `toolmap.py`, registered through `Plugin.tool_map()` | built |
 
-### The two pipelines
+### The pipeline
 
 ```
 head admit:   check -> full suite -> push -> pr* -> queue*
-release cut:  ci change -> notes -> packet -> admit prepare -> admission review (STOP) -> admit apply* -> publish review (STOP)
-              -> resume* -> verify
 ```
 
 `head admit` ships one head: it checks, pushes, opens the PR and queues it, and CI merges on green. A change to `.github/`,
 the release, publish, PyPI and acceptance scripts, `quarantine.toml`, the coverage config or `conftest.py` stops for a
-review: a different agent approves the digest of exactly those paths. Both pipelines are resumable and dry by default
+review: a different agent approves the digest of exactly those paths. The pipeline is resumable and dry by default
 (section 3). A step is one native command, looked up by name in the registry, never imported: a change to that command
 voids that command's verdict, not the pipeline's. Tests replace a step through `pipelines.common.OVERRIDE`; an override
 never opens a shut gate.
 
-Both pipelines are hidden from `sm -h`. To release, type `sm release drive VERSION`; it takes every option of
-`sm release resume` and adds a guard against a mistyped version. `release cut` and its steps remain for repair when `sm why VERSION`
-names them: [RUNBOOK-release-cut.md](RUNBOOK-release-cut.md). Their inputs: `sm head admit --help`,
-`sm release cut --help`.
+It is hidden from `sm -h`: type `sm ship`; its inputs are in `sm head admit --help`. To release, type
+`sm release drive VERSION`; it takes every option of `sm release resume` and adds a guard against a mistyped version. The runner behind
+both takes one release through its steps ([RUNBOOK-release-cut.md](RUNBOOK-release-cut.md)).
 
 `sm release plugin NAME` reports a plugin release (read-only without `--redispatch`: exit 0 and a `NOT RELEASED` line while the version is not on PyPI; the plugins CI publishes on merge) and follows only the run of its own recorded dispatch. A failed run is
 never dispatched again by itself; after the fix `--redispatch` dispatches once more, and refuses while the recorded

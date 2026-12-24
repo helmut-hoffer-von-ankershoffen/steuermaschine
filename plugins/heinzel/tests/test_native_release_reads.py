@@ -1,4 +1,4 @@
-"""`sm release status | candidate | verify | pins | after | notes-audit | assets` through the command tree.
+"""`sm release status | candidate | verify | after` through the command tree.
 
 fixtures/release/train/: train.json, v0.9.35.json (done) and v0.9.36.json (cleared) of the release train's state
 directory, copied 2026-11-12 23:05 CET with `cp` (read only). GitHub is `steuermaschine.github.testing.FakeGh`."""
@@ -314,7 +314,7 @@ def test_the_pins_command_is_gone(rt):
     assert invoke(rt, ["release", "pins"]).exit_code != 0
 
 
-# ----------------------------------------------------------------------------- after, notes-audit, assets
+# ----------------------------------------------------------------------------- after, the notes
 def test_after_prints_the_checklist_in_sm_commands(rt, gh, monkeypatch):
     from steuermaschine_heinzel.native.release_lib import stage
 
@@ -328,10 +328,11 @@ def test_after_prints_the_checklist_in_sm_commands(rt, gh, monkeypatch):
 
 
 def test_notes_audit_names_dropped_combine_members(rt):
+    from steuermaschine_heinzel.native.release_lib import notes_audit
+
     work = rt.home / "work"
     work.mkdir()
-    out, found = doc(rt, area.NotesAudit, "release", "notes-audit")
-    assert out.exit_code == 1 and found.problem == "CHANGELOG.md unreadable" and found.missing == []
+    assert notes_audit.audit(str(work), "origin/main") == ["CHANGELOG.md unreadable"]
 
     def git(*args):
         subprocess.run(["git", "-C", str(work), "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args], check=True, capture_output=True)
@@ -340,12 +341,9 @@ def test_notes_audit_names_dropped_combine_members(rt):
     (work / "CHANGELOG.md").write_text("# Changelog\n\n## 0.9.40\n\n- combined work (#770, #732)\n")
     git("add", "-A")
     git("commit", "-q", "-m", "feat: combine (#770)\n\nCombines #732 feat: one\nCombines #737 fix: two\n")
-    out, found = doc(rt, area.NotesAudit, "release", "notes-audit", "--base", "main")
-    assert out.exit_code == 1 and found.missing == ["737"]
-    assert invoke(rt, ["release", "notes-audit", "--base", "main"]).stdout.splitlines()[0] == "notes audit: the release notes drop combine members #737"
+    assert notes_audit.audit(str(work), "main") == ["737"]
     (work / "CHANGELOG.md").write_text("# Changelog\n\n## 0.9.40\n\n- combined work (#770, #732, #737)\n")
-    out, found = doc(rt, area.NotesAudit, "release", "notes-audit", "--base", "main", "--checkout", str(work))
-    assert out.exit_code == 0 and found.missing == [] and found.render()[0].startswith("notes audit: ok")
+    assert notes_audit.audit(str(work), "main") == []
 
 
 def test_status_reads_the_freeze_from_the_queue_source_not_only_the_gate_hold(rt, gh, monkeypatch):

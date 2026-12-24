@@ -1,4 +1,4 @@
-"""The plugin's engine pipelines: one resumable command per job, composed of the existing native commands.
+"""The plugin's engine pipeline: one resumable command, composed of the existing native commands.
 
     sm head admit WORKTREE      preflight -> packet -> packet review STOP -> prepare -> apply review STOP -> apply* -> pr* -> queue*
     sm release cut VERSION      pins -> notes -> admit prepare -> admission review STOP -> admit apply* -> publish review STOP -> resume* -> verify
@@ -15,6 +15,6 @@ from typing import Any
 
 
 def pipelines(settings: Any) -> list[Any]:
-    from . import head_admit, release_cut
+    from . import head_admit
 
-    return [head_admit.pipeline(), release_cut.pipeline()]
+    return [head_admit.pipeline()]

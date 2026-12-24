@@ -85,28 +85,8 @@ known-first-party = ["steuermaschine", "steuermaschine_heinzel", "steuermaschine
 
 [tool.ruff.lint.per-file-ignores]
 "plugins/heinzel/src/steuermaschine_heinzel/toolmap.py" = ["E501"]  # a table: one row per line
-# Focused admission: moved verbatim with its tests. Not restyled yet (debt, docs/debt.json).
-"plugins/heinzel/src/steuermaschine_heinzel/native/admission_lib/focused_*.py" = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF"]
-"plugins/heinzel/tests/test_native_admission_slots.py" = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF"]
-"plugins/heinzel/tests/test_native_admission_batch.py" = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF"]
-"plugins/heinzel/tests/test_native_admission_resulting.py" = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF"]
-"plugins/heinzel/tests/test_native_admission_stuck_queued.py" = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF"]
-# Packet building: moved with its tests (tests/packet_verbatim.py prints every changed line); unstyled for the same reason.
-"plugins/heinzel/src/steuermaschine_heinzel/native/packet_lib/focused_manifest.py" = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF"]
-"plugins/heinzel/src/steuermaschine_heinzel/native/packet_lib/admit_wave.py" = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF"]
-"plugins/heinzel/src/steuermaschine_heinzel/native/packet_lib/collect_cases.py" = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF"]
-"plugins/heinzel/src/steuermaschine_heinzel/native/packet_lib/wave_size.py" = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF"]
-"plugins/heinzel/src/steuermaschine_heinzel/native/packet_lib/floor_check.py" = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF"]
-"plugins/heinzel/tests/test_native_packet_manifest.py" = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF"]
-"plugins/heinzel/tests/test_native_packet_wave.py" = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF"]
-"plugins/heinzel/tests/test_native_packet_size.py" = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF"]
-"plugins/heinzel/tests/test_native_packet_floor.py" = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF"]
-# The release-main route: moved from the reviewed operator copy, same rule.
-"plugins/heinzel/src/steuermaschine_heinzel/native/release_admit_lib/focused_release.py" = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF"]
-"plugins/heinzel/src/steuermaschine_heinzel/native/release_admit_lib/release_scope.py" = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF"]
-"plugins/heinzel/src/steuermaschine_heinzel/native/release_admit_lib/release_slots.py" = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF"]
-"plugins/heinzel/tests/test_native_release_admit.py" = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF"]
-"plugins/heinzel/tests/test_native_release_admit_stuck.py" = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF"]
+# The validator of a generated release commit: moved from the reviewed operator copy; unstyled.
+"plugins/heinzel/src/steuermaschine_heinzel/native/release_lib/release_scope.py" = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF"]
 # Combine (status and plan), the main evidence notes and the go views' moved helpers: moved (tests/views_verbatim.py prints every changed line); unstyled.
 "plugins/heinzel/src/steuermaschine_heinzel/native/combine_lib/combine.py" = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF"]
 "plugins/heinzel/src/steuermaschine_heinzel/native/ci_evidence_lib/main_evidence.py" = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF"]
@@ -122,21 +102,12 @@ module = ["steuermaschine.hookspecs"]
 disable_error_code = ["empty-body"]
 
 [[tool.mypy.overrides]]  # moved verbatim, untyped at the source (see the ruff note above)
-module = ["steuermaschine_heinzel.native.admission_lib.focused_admit", "steuermaschine_heinzel.native.admission_lib.focused_slots", "steuermaschine_heinzel.native.admission_lib.focused_resulting", "steuermaschine_heinzel.native.admission_lib.focused_update", "steuermaschine_heinzel.native.admission_lib.focused_replay",
-          "steuermaschine_heinzel.native.release_admit_lib.focused_release", "steuermaschine_heinzel.native.release_admit_lib.release_scope", "steuermaschine_heinzel.native.release_admit_lib.release_slots"]
-ignore_errors = true
-
-[[tool.mypy.overrides]]  # packet building: moved, untyped at the source
-module = ["steuermaschine_heinzel.native.packet_lib.focused_manifest", "steuermaschine_heinzel.native.packet_lib.admit_wave", "steuermaschine_heinzel.native.packet_lib.collect_cases", "steuermaschine_heinzel.native.packet_lib.wave_size", "steuermaschine_heinzel.native.packet_lib.floor_check"]
+module = ["steuermaschine_heinzel.native.release_lib.release_scope"]
 ignore_errors = true
 
 [[tool.mypy.overrides]]  # combine, main evidence, go views' helpers: moved, untyped at the source
 module = ["steuermaschine_heinzel.native.combine_lib.combine", "steuermaschine_heinzel.native.ci_evidence_lib.main_evidence", "steuermaschine_heinzel.native.go_lib.views_moved"]
 ignore_errors = true
-
-[[tool.mypy.overrides]]  # the typed entries of packet building call the moved, untyped functions
-module = ["steuermaschine_heinzel.native.packet_lib.ops", "steuermaschine_heinzel.native.packet_lib.wave_ops"]
-disallow_untyped_calls = false
 
 [tool.coverage.run]
 branch = true

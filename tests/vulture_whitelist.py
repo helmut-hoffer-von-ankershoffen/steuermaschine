@@ -5,9 +5,6 @@ review unit or a moved library that may not change without a new review. Each li
 # pydantic-settings calls settings_customise_sources with these keywords; the override must accept them
 dotenv_settings, file_secret_settings
 
-# approved review unit head-validate (native/window.py): a signal handler's required parameters
-signum, frame
-
 # approved review unit head-ship (native/preflight_lib/head.py) and the queue unit (native/queue_lib/flakes_read.py),
 # moved verbatim
 chained, defaultdict

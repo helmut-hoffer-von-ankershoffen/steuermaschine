@@ -481,15 +481,14 @@ def prepare_protected(
 ) -> ProtectedRegistration:
     from steuermaschine import verdicts
 
-    from ..pipelines import full_ci
     from . import protected
     from .queue_lib import main_plan
-    from .release_lib import exact_queue
+    from .release_lib import exact_queue, release_scope
 
     proof = release_candidate_proof(pr, head, base, tree)
     try:
         version, producers = exact_queue.source_producers(head, base, tree, pr, proof.run_id)
-        full_ci.validate_generated_release(str(release_dir()), base, head, version)
+        release_scope.validate_generated_release(str(release_dir()), base, head, version)
         blobs = main_plan.protected_blobs(str(pr), head, base)
     except Exception as error:
         raise Refuse(f"cannot identify protected sources: {error}") from error
@@ -621,41 +620,6 @@ def release_after(version: str = typer.Argument(..., metavar="VERSION", help="Th
     if code:
         raise Refuse(lines[0], f"sm why {version}")
     return ReleaseAfter(version=version, steps=[text.strip() for text in lines[1:]], lines=lines)
-
-
-# ----------------------------------------------------------------------------- release notes-audit
-class NotesAudit(Model):
-    """Members of combined PRs that the newest changelog section of the release checkout does not name."""
-
-    checkout: str
-    base: str
-    missing: list[str] = Field(description="PR numbers named by commit bodies since the last tag but absent from the newest changelog section.")
-    problem: str = Field("", description="Why the audit could not read the changelog.")
-
-    def render(self) -> list[str]:
-        if self.problem:
-            return [f"notes audit: {self.problem} in {self.checkout}"]
-        if self.missing:
-            return ["notes audit: the release notes drop combine members " + ", ".join("#" + n for n in self.missing),
-                    "fix the combine PR body lines (Combines #N type: title), then cut again"]
-        return [f"notes audit: ok (every combine member since the last tag up to {self.base} is in the newest changelog section)"]
-
-    @property
-    def exit_code(self) -> int:
-        return 1 if self.missing or self.problem else 0
-
-
-@native("release notes-audit", help=H(
-    "Check that the release notes name every member of a combined PR merged since the last tag.",
-    "Use before a release PR is pushed, when the cut stopped on dropped combine members.",
-    "nothing (read-only); it reads the release checkout with git.",
-    "sm release notes-audit", "sm release resume VERSION"))
-def release_notes_audit(base: str = typer.Option("origin/main", "--base", metavar="REF", help="Commits since the last tag up to this ref are audited."),
-                        checkout: Path | None = typer.Option(None, "--checkout", metavar="DIR", help="The release checkout; default: the setting release_dir.")) -> NotesAudit:
-    work = str(checkout.expanduser() if checkout else release_dir())
-    absent = moved("release_lib.notes_audit").audit(work, base)
-    problem = absent[0] if absent and not absent[0].isdigit() else ""
-    return NotesAudit(checkout=work, base=base, missing=[] if problem else absent, problem=problem)
 
 
 class UnpublishedRecoveryProof(Model):

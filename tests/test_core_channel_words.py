@@ -14,8 +14,6 @@ ALLOWED = {  # path or directory: why the word stays there
     "tests/recorded/queued-run-47899874103.json": "a recorded answer of GitHub about an old Core run",
     "plugins/heinzel/tests/test_native_channels.py": "tests the one reader of the old word",
     "plugins/heinzel/src/steuermaschine_heinzel/native/channels.py": "the one reader of the old word; its end is written there",
-    FIXTURES + "admission/recorded/": "recorded and hashed answers of old Core runs",
-    FIXTURES + "packet/recorded/": "recorded and hashed test lists of old Core runs",
     FIXTURES + "core_policy/ci.yml": "a pinned copy of Core's file, an ordinary word",
     FIXTURES + "gh_api_i_success.txt": "a header GitHub sends",
     "plugins/heinzel/tests/moved/fixtures/rejection-compose.yml": "a pinned copy of a released workflow, checked by its hash",

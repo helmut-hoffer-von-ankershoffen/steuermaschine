@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from steuermaschine_heinzel.native.release_admit_lib import release_scope
+from steuermaschine_heinzel.native.release_lib import release_scope
 
 MODE = b":100644 100644 " + b"1" * 40 + b" " + b"2" * 40 + b" M\0"
 

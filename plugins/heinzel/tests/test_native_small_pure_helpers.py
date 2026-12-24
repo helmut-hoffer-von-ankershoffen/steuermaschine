@@ -6,7 +6,6 @@ import sys
 import pytest
 
 from steuermaschine_heinzel import state as statedir
-from steuermaschine_heinzel.native.release_admit_lib import release_identity as ri
 from steuermaschine_heinzel.native.release_lib import wire as release_wire
 from steuermaschine_heinzel.native.release_read_lib import chores
 from steuermaschine_heinzel.native.ship_lib import push_gate_rules as rules
@@ -40,24 +39,6 @@ def test_the_triage_and_post_publish_commands_print_what_they_found(monkeypatch,
 def state_dir(tmp_path, monkeypatch):
     monkeypatch.setattr(statedir, "path", lambda name: tmp_path / name)
     return tmp_path
-
-
-def test_a_release_hold_blocks_merging_whether_it_is_absent_a_file_an_empty_or_a_filled_directory(state_dir):
-    assert ri.release_holds_present() is False  # no directory: no hold
-    (state_dir / "release-holds").write_text("a file where a directory belongs")
-    assert ri.release_holds_present() is True  # malformed: blocks like a hold
-    (state_dir / "release-holds").unlink()
-    (state_dir / "release-holds").mkdir()
-    assert ri.release_holds_present() is False
-    (state_dir / "release-holds" / "0.9.1").write_text("")
-    assert ri.release_holds_present() is True
-
-
-def test_the_incident_sentinel_freezes_merging_even_as_a_dangling_link(state_dir):
-    assert ri.incident_frozen() is False and ri.merge_frozen() is False
-    (state_dir / "merge-freeze").symlink_to(state_dir / "nowhere")
-    assert ri.incident_frozen() is True and ri.merge_frozen() is True
-    assert ri.incident_frozen(state_dir / "other") is False
 
 
 def test_auto_defer_acts_only_on_a_starved_main_outside_the_cooldown_and_keeps_the_named_prs():

@@ -28,10 +28,18 @@ clears a recorded run when the version is on PyPI.
 
 ## Hidden commands for repair
 
-`sm release resume VERSION` is what the workflow calls. `release cut`, `admit`, `notes-audit`, `verify`, `after`,
-`train`, `pr`, `drop` and `replan` still run but are not in `sm -h`. Type one only when `sm why` prints it, and read
-its `--help` first: it names its inputs and what it changes. Without `--live` they stop before the first step that
-writes outside this machine.
+`sm release resume VERSION` is what the workflow calls. `release verify`, `after`, `train`, `pr`, `drop` and
+`recovery-*` run too but are not in `sm -h`. Type one only when `sm why` prints it, and read its `--help` first: it
+names its inputs and what it changes.
+
+| A release is stuck because | Type |
+|---|---|
+| its candidate is red (first attempt) | fix main, then `sm release resume VERSION --recut --reason TEXT`; or `sm release drop VERSION --close-pr --reason TEXT` and `sm release drive VERSION` |
+| main moved before the release PR | `sm release drive VERSION` again: it cuts anew from the new main |
+| the release PR is open and must not go out | `sm release resume VERSION --withdraw --reason TEXT` |
+| the notes leave out a combined PR | the cut refuses before it pushes: fix the `Combines #N` lines of that PR's body, then `sm release drive VERSION` again |
+| it is tagged, and nothing is public | `sm release resume VERSION --replace-tag --reason TEXT`; for a build `X.Y.ZrcN`: `--republish --reason TEXT` |
+| it is half published | `sm release resume VERSION` goes on with the first step that is not done |
 
 ## Rules
 

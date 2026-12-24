@@ -48,7 +48,7 @@ class World:
     focus_list: dict[str, Any] | None = None  # the focus list of `sm focus` (None: never written, the old focus file is adopted)
     acks: dict[str, Any] = field(default_factory=dict)  # alarm keys acknowledged with `sm alarm ack`
     rehearsal: dict[str, Any] | None = None  # the rehearsal document of the state store (None: never written, the old state file is adopted)
-    runs: list[Any] = field(default_factory=list)  # the run states of the engine pipelines (sm head admit, sm release cut)
+    runs: list[Any] = field(default_factory=list)  # the run states of the engine pipeline (sm head admit)
     requests: list[Any] = field(default_factory=list)  # what `sm release build` asked for, newest first (release_lib/rc.py)
     journals: Any = None  # steuermaschine.subjects.Journals: the queue, train, release and alarm state (journal_view.py)
     _ps: list[Any] | None = None
@@ -299,7 +299,7 @@ def probe_receipts(w: World) -> list[Any]:
     return []  # no admission any more: an admission receipt left by an older sm is history, never a NEXT
 
 
-PIPELINE_KINDS = ("runs.head.admit", "runs.release.cut")
+PIPELINE_KINDS = ("runs.head.admit",)
 OPEN = ("finished", "superseded")
 HISTORY_DAYS = 2.0  # a run not updated for this long is history (setting go_history_days): its journal keeps it, go skips it
 ADMIT_STEPS = ("check", "pr", "queue")  # the steps of `sm head admit` today; a run that names any other is state of the deleted admission
