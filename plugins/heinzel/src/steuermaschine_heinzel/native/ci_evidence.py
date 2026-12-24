@@ -19,7 +19,7 @@ from .. import state as statedir
 from . import queue as queue_commands
 from .ci_evidence_lib import main_evidence
 from .flakes_lib import ledger
-from .queue_lib import core_facts
+from .queue_lib import core_facts, main_lanes
 
 
 class GateRepo(Model):
@@ -81,13 +81,14 @@ class CiMain(Model):
     runs: list[MainRun]  # the newest run per commit, newest first
     notes: list[str]  # what makes main unknown, or what is ignored and why
     queue_state: str  # green | red | unknown: the merge queue's verdict on main
+    not_judged: str = ""  # why a "red" is no failure: nothing has judged main's newest commit yet, and the queue holds as for red
     queue_would_record: dict[str, Any] = {}  # what the queue's tick would pin from this evidence (this command writes nothing)
     flaky: list[ledger.FlakyTest] = []  # the most frequent flaky tests of the full local suite, 14 days
     next: str = ""  # the way out when main is unknown only because jobs of its push run were cancelled
     read_only: bool = True
 
     def render(self) -> list[str]:
-        out = [r.line() for r in self.runs] + [f"  note: {n}" for n in self.notes] + [f"merge queue main_state: {self.queue_state}"]
+        out = [r.line() for r in self.runs] + [f"  note: {n}" for n in self.notes] + [f"merge queue main_state: {self.not_judged or self.queue_state}"]
         out += [f"  flaky here: {test.line()}" for test in self.flaky]
         if self.next:
             out.append(f"NEXT: {self.next}")
@@ -117,9 +118,31 @@ def main_evidence_of(module: Any) -> CiMain:
                             status=str(r.get("status")), conclusion=str(r.get("conclusion") or ""), created=str(r.get("createdAt", "")),
                             title=str(r.get("displayTitle") or ""), failing=failing))
     notes = main_evidence.explain(runs, module)
+    history: list[str] = []
+    asked = module.history_state
+
+    def history_state() -> str:
+        history[:] = [str(asked())]
+        return history[0]
+
+    module.history_state = history_state
     state = module.main_state()
-    return CiMain(runs=rows, notes=notes, queue_state=state, queue_would_record=_plain(caught),
+    return CiMain(runs=rows, notes=notes, queue_state=state, not_judged=not_judged(state, history, module), queue_would_record=_plain(caught),
                   next=rerun_next(runs, notes, state, module))
+
+
+def not_judged(state: str, history: list[str], module: Any) -> str:
+    """What a person reads when the queue says "red" although nothing failed: no run has judged main's newest commit yet, and
+    the history below it is green. '' when main is red for a failure, or not red. The queue's own verdict stays as strict."""
+    main_tip = module.main_tip
+    if state != "red" or history != ["green"] or not main_tip.unproven():
+        return ""
+    tip = main_tip.LAST[-1]
+    if not tip.pending:
+        return f"not judged, the queue holds as for red: {tip.reason}"
+    what = "macOS run" if main_lanes.is_macos_lane(tip.pending) else "run"
+    linux = "Linux is green, " if tip.linux else ""
+    return f"not judged yet, {linux}the {what} {tip.pending['databaseId']} is still going; until then the queue holds as for red"
 
 
 def rerun_next(runs: Any, notes: list[str], state: str, module: Any) -> str:

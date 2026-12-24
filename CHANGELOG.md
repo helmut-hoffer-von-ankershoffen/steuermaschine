@@ -260,6 +260,8 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
   for as long as they waited. `sm work backfill --apply` plans without the tracker's lock and reads again only the beads it changes.
 - `sm status --runners` calls a runner slot busy whichever repository its job is from, and names the job.
 - An alarm goes to `alarm_notify`, else to a notification on this Mac. The setting `release_train_notify` is gone.
+- `sm why main` says "not judged yet, the macOS run N is still going" where it said "red" although nothing had failed. The queue holds as before;
+  with `--format json` the reason is in the new field `not_judged`.
 - Commands that had a second name keep one: `sm review next` (was also `review list`), `sm release build` (`release rc`), `sm review sonar`
   (`ci sonar-close`), `sm why main` (`ci main`), `sm self runners apply` (`runners apply`). `sm` answers an old name with the new one.
 - Commands that nobody and nothing called for 30 days are gone: `sm timing gate`, `hosted` and `stages`, `sm ci classify`,
