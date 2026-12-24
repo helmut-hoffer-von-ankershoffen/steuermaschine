@@ -241,6 +241,12 @@ def pr(ctx: Ctx) -> str:
     return f"PR #{ctx.data['pr']} open" + (" and queued" if done.verdict == "done" else "; the diff guard flagged it")
 
 
+def _marked(entry: Any, ctx: Ctx) -> bool:
+    """The queued ENTRY has what this run was told to give it; else it is queued once more (what it has already stays)."""
+    authorize = ctx.inputs.get("authorize_guard") and not ctx.inputs.get("reviewed")
+    return (entry.fixes_main or not ctx.inputs.get("fixes_main")) and (entry.authorized_head == ctx.subject.key or not authorize)
+
+
 def queue_probe(ctx: Ctx) -> str | None:
     number = ctx.data.get("pr")
     guard = ctx.data.get("guard")
@@ -251,7 +257,7 @@ def queue_probe(ctx: Ctx) -> str | None:
     hit = next((entry for entry in listed.entries if (entry.repo.lower() == repo and str(entry.pr) == str(number)
                 and entry.status in ("queued", "merging") and entry.guarded_head == head
                 and (entry.reviewed_head == head if guard == "needs_review" else entry.reviewed_head in ("", head))
-                and (entry.fixes_main or entry.status == "merging" or not ctx.inputs.get("fixes_main")))), None)  # queued, but not yet as the repair: once more
+                and (entry.status == "merging" or _marked(entry, ctx)))), None)
     return f"PR #{number} is in the queue ({hit.status})" if hit else None
 
 

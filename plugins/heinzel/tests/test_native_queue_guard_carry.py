@@ -63,6 +63,7 @@ def update_with(rt, monkeypatch, own_diff_after, findings="f"):  # noqa: F811
     read = []
     monkeypatch.setattr(area, "_queue", lambda: _with(module(), guard_findings=lambda r, n: ([], ""), findings_digest=lambda f: findings,
                                                       own_diff_digest=lambda repo, head: read.append(head) or own_diff_after))
+    monkeypatch.setattr(own_diff, "beyond_main", lambda *args: "")
     return invoke(rt, ["pr", "update", "109", "--repo", "sm", "--worktree", WT, "--expected-head", PR_HEAD]), sent, read
 
 
@@ -71,7 +72,7 @@ def test_a_clean_merge_of_main_keeps_the_authorization(rt, git, monkeypatch):  #
     out, sent, read = update_with(rt, monkeypatch, "d" * 64)
     assert out.exit_code == 0, out
     assert read == [MERGE]  # the own diff is read at exactly the pushed merge
-    assert sent[-1] == ["add", "--expected-head", MERGE, "--authorize-guard", "operator read the diff", "sm", "109"]
+    assert sent[-1] == ["add", "--expected-head", MERGE, "--updated-from", PR_HEAD, "--authorize-guard", "operator read the diff", "sm", "109"]
 
 
 @pytest.mark.parametrize("own_diff_after", ["e" * 64, ""])  # changed (a conflict resolution, a new commit), or unreadable

@@ -79,15 +79,16 @@ def digest_in(clone: Path, main: str, head: str) -> str:
     return hashlib.sha256(normalized(patch).encode("utf-8", "surrogateescape")).hexdigest() if patch else ""
 
 
-def carried_in(clone: Path, main: str, old: str, new: str) -> str:
-    """Why NEW does not carry OLD's own change ('' when it does), all commits present in CLONE: NEW descends from OLD,
+def beyond_main(clone: Path, main: str, old: str, new: str) -> str:
+    """Why NEW may hold more than OLD and MAIN ('' when it does not), all commits present in CLONE: NEW descends from OLD, and
     every commit after OLD is a two-parent merge whose other parent is on MAIN and whose tree is the mechanical merge of
-    its parents (a merge of main and nothing else, `hand_made`), and
-    the byte-exact digest of the own change (`digest_in`; whitespace counts) is the same at both heads. The re-bind
-    of a reviewed head (`rebind.py`) asks this."""
+    its parents (a merge of main and nothing else, `hand_made`). What cannot be read may hold more."""
     git = _git_in(clone)
     if not all(SHA.fullmatch(sha or "") for sha in (main, old, new)):
         return "a commit name cannot be read"
+    for sha in (main, old, new):
+        if git("rev-parse", "--verify", "--quiet", f"{sha}^{{commit}}") != f"{sha}\n":
+            return f"the commit {sha[:8]} cannot be read"
     if git("merge-base", "--is-ancestor", old, new) is None:
         return f"{new[:8]} does not descend from {old[:8]}"
     rows = [line.split() for line in (git("rev-list", "--first-parent", "--parents", f"{old}..{new}") or "").splitlines() if line.strip()]
@@ -95,11 +96,20 @@ def carried_in(clone: Path, main: str, old: str, new: str) -> str:
         return f"no commit after {old[:8]} can be read"
     for row in rows:
         if len(row) != 3:
-            return f"{row[0][:8]} after the reviewed head is a commit of its own, not a merge of main"
+            return f"{row[0][:8]} after {old[:8]} is a commit of its own, not a merge of main"
         if git("merge-base", "--is-ancestor", row[2], main) is None:
             return f"{row[0][:8]} merges {row[2][:8]}, which is not on main"
         if why := hand_made(clone, row):
             return why
+    return ""
+
+
+def carried_in(clone: Path, main: str, old: str, new: str) -> str:
+    """Why NEW does not carry OLD's own change ('' when it does), all commits present in CLONE: nothing but main came after OLD
+    (`beyond_main`), and the byte-exact digest of the own change (`digest_in`; whitespace counts) is the same at both heads. The
+    re-bind of a reviewed head (`rebind.py`) asks this."""
+    if why := beyond_main(clone, main, old, new):
+        return why
     before, after = digest_in(clone, main, old), digest_in(clone, main, new)
     if not before or not after:
         return f"the own change of {old[:8]} or {new[:8]} cannot be read"

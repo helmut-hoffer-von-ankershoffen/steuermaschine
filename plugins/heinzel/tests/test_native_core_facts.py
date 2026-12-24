@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from pathlib import Path
 
 import policy_kit as kit
@@ -128,30 +129,49 @@ def _fake_gh(monkeypatch, answers):
 RATE = _Done(1, '{"message":"rate"}', "gh: API rate limit exceeded for user ID 1")
 
 
+class Clock:
+    """08:00:00Z until a test moves it: the seconds in a text are then exact, however slow the machine is."""
+
+    strftime, gmtime = staticmethod(time.strftime), staticmethod(time.gmtime)
+    now = 1_800_000_000.0
+    sleep = None  # `_fake_gh` gives one
+
+    def time(self):
+        return self.now
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    clock = Clock()
+    monkeypatch.setattr(core_facts, "time", clock)
+    monkeypatch.setattr(gh_budget, "time", clock)
+    return clock
+
+
 def test_gh_json_retries_a_transient_failure_then_reads(monkeypatch):
     calls = _fake_gh(monkeypatch, [_Done(1, "", "gh: HTTP 502"), _Done(1, "", "gh: HTTP 502"), _Done(0, '{"a": 1}')])
     assert REAL_GH_JSON("commits/main") == {"a": 1} and len(calls) == 3
 
 
-def test_a_rate_limit_keeps_the_reset_time_and_holds_every_read(monkeypatch):
+def test_a_rate_limit_keeps_the_reset_time_and_holds_every_read(monkeypatch, clock):
     core_facts.forget()
-    reset = int(core_facts.time.time()) + 300
+    reset = int(clock.now) + 300
     answer = _Done(1, f"HTTP/2.0 403 Forbidden\r\nX-Ratelimit-Remaining: 0\r\nX-Ratelimit-Reset: {reset}\r\n\r\n{{}}",
                    "gh: API rate limit exceeded (HTTP 403)")
     calls = _fake_gh(monkeypatch, [answer])
-    with pytest.raises(core_facts.CoreUnreadable, match=r"rate limit.*retry after 30\d s, at \d\d:\d\d:\d\dZ") as err:
+    with pytest.raises(core_facts.CoreUnreadable, match=r"rate limit.*retry after 300 s, at 08:05:00Z") as err:
         REAL_GH_JSON("contents/x")
     assert len(calls) == 1 and "no release policy" not in str(err.value)
-    with pytest.raises(core_facts.CoreUnreadable, match=r"retry after (29|30)\d s"):  # another read: not even tried
+    clock.now += 1
+    with pytest.raises(core_facts.CoreUnreadable, match=r"retry after 299 s, at 08:05:00Z"):  # another read: not even tried
         REAL_GH_JSON("commits/main")
     assert len(calls) == 1 and gh_budget.LIMIT_FILE.exists()  # the file is what other processes honour
 
 
-def test_a_rate_limit_without_headers_asks_the_free_rate_limit_endpoint_else_waits_the_floor(monkeypatch):
-    now = core_facts.time.time()
+def test_a_rate_limit_without_headers_asks_the_free_rate_limit_endpoint_else_waits_the_floor(monkeypatch, clock):
     _fake_gh(monkeypatch, [RATE])
-    monkeypatch.setattr(gh_budget, "_reset_from_api", lambda _r: int(now) + 120)
-    with pytest.raises(core_facts.CoreUnreadable, match=r"retry after 1[12]\d s"):
+    monkeypatch.setattr(gh_budget, "_reset_from_api", lambda _r: int(clock.now) + 120)
+    with pytest.raises(core_facts.CoreUnreadable, match=r"retry after 120 s, at 08:02:00Z"):
         REAL_GH_JSON("contents/x")
     gh_budget.LIMIT_FILE.unlink()
     monkeypatch.setattr(gh_budget, "_reset_from_api", lambda _r: None)

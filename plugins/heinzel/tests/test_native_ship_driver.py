@@ -78,11 +78,15 @@ GREEN = {"status": "completed", "conclusion": "success", "headSha": "a" * 40, "d
 
 
 @pytest.mark.parametrize(("recorded", "rows", "red", "said"), [
-    ({}, [GREEN | {"databaseId": 2}], False, "main is not red"),
+    ({}, [GREEN | {"databaseId": 2}], False,
+     "main is not red: no failure is recorded, and the newest push run and the newest Mac lane that ended were green"),
     ({"main_failure": {"databaseId": 7, "headSha": "b" * 40}}, None, True, "main is red: run 7 at bbbbbbbb failed"),  # GitHub is not even asked
     ({"sonar_main": {"alarm": True, "sha": "b" * 40, "run": 9}}, None, True, "main is red: the Sonar ratings of main"),
     ({"main_failure": {}}, [GREEN | {"databaseId": 3, "conclusion": "failure"}, GREEN | {"databaseId": 2}], True, "main is red: run 3 at aaaaaaaa failure"),
-    ({}, [GREEN | {"databaseId": 3, "status": "in_progress", "conclusion": ""}, GREEN | {"databaseId": 2}], False, "main is not red"),
+    ({}, [GREEN | {"databaseId": 3, "status": "in_progress", "conclusion": ""}, GREEN | {"databaseId": 2}], False,
+     "main is not red: no failure is recorded, and the newest push run and the newest Mac lane that ended were green; still going: run 3 at aaaaaaaa"),
+    ({}, [GREEN | {"databaseId": 3, "status": "queued", "conclusion": ""}, GREEN | {"databaseId": 2, "conclusion": "cancelled"}], False,
+     "main is not red: no failure is recorded, and none of its newest runs has ended with a result; still going: run 3 at aaaaaaaa"),
     ({}, [], True, "GitHub does not say whether main is red")])
 def test_only_a_red_main_has_a_repair_and_no_answer_is_no_refusal(tmp_path, monkeypatch, recorded, rows, red, said):
     from steuermaschine_heinzel.native import queue
@@ -96,6 +100,7 @@ def test_only_a_red_main_has_a_repair_and_no_answer_is_no_refusal(tmp_path, monk
     with native(rt):
         found, why = ship_driver.red_main(rt)
     assert (found, why.startswith(said)) == (red, True), why
+    assert red or why == said
     assert bool(gh.calls) == (rows is not None)
 
 
@@ -412,6 +417,43 @@ def test_a_head_that_changes_protected_paths_ends_with_the_authorization_command
     text = "\n".join(result.render())
     assert ("GUARD" in text) is shown and result.exit_code == 0
     assert ('sm queue add 812 --expected-head ' in text and '--authorize-guard "REASON"' in text and "tests/conftest.py" in text) is shown
+
+
+@pytest.mark.parametrize(("flag", "row", "words"), [
+    (False, {}, f'sm queue add 812 --expected-head {HEAD} --authorize-guard "REASON"'),
+    (True, {}, f'sm queue add 812 --fixes-main --expected-head {HEAD} --authorize-guard "REASON"'),
+    (False, {"fixes_main": True}, f'sm queue add 812 --fixes-main --expected-head {HEAD} --authorize-guard "REASON"'),  # shipped as the repair before
+    (False, {"fixes_main": True, "guarded_head": "9" * 40}, f'sm queue add 812 --expected-head {HEAD} --authorize-guard "REASON"'),  # the queue decides by main
+    (True, {"guard_authorization": {"head": "9" * 40}}, f'sm queue add 812 --fixes-main --expected-head {HEAD} --authorize-guard "REASON"'),
+    (True, {"guard_authorization": {"head": HEAD}}, "")])  # authorized already: nothing to type
+def test_the_guard_line_names_the_whole_command(tmp_path, monkeypatch, red, flag, row, words):
+    from steuermaschine_heinzel.native import queue
+
+    rows = [{"key": "812", "guarded_head": HEAD, **row}] if row else []
+    monkeypatch.setattr(queue, "_queue", lambda: SimpleNamespace(load=lambda: {"items": rows}))
+    monkeypatch.setattr(ship_driver, "_pr", lambda store, pl, key: 812)
+    monkeypatch.setattr(ship_driver, "protected_changes", lambda ctx: ["tests/conftest.py"])
+    monkeypatch.setattr(ship_driver, "repository_review_required", lambda ctx: False)
+    _, result = drive(tmp_path, monkeypatch, live=True, fixes_main=flag)
+    said = [line.strip() for line in result.render()]
+    assert [line for line in said if line.startswith("sm queue add")] == ([words] if words else [])
+    assert any("sm ship WORKTREE --live --fixes-main --authorize-guard" in line for line in said) is ("--fixes-main" in words)
+    assert any(line.startswith("GUARD") for line in said) is bool(words)
+
+
+def test_a_queue_that_cannot_be_read_does_not_end_a_ship_that_is_done(tmp_path, monkeypatch):
+    from steuermaschine_heinzel.native import queue
+
+    class Unreadable(Exception):
+        pass
+
+    def load():
+        raise Unreadable("the queue's state cannot be read")
+
+    monkeypatch.setattr(queue, "_queue", lambda: SimpleNamespace(load=load, StateUnreadable=Unreadable))
+    monkeypatch.setattr(ship_driver, "_pr", lambda store, pl, key: 812)
+    _, result = drive(tmp_path, monkeypatch, live=True)
+    assert result.exit_code == 0 and "protected paths: the queue's state cannot be read" in "\n".join(result.render())
 
 
 def test_unreadable_changed_paths_are_said_not_hidden(tmp_path, monkeypatch):

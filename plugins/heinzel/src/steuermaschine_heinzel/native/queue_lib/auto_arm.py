@@ -165,21 +165,28 @@ LANES = (("reviewed_progress_main", "--reviewed-progress-main", "--progress-head
          ("safety_fix_main", "--safety-fix-main", "--safety-head"), ("mitigation_main", "--mitigation-main", "--mitigation-head"))
 
 
-def authorize_command(item: dict[str, Any]) -> str:
-    """The `sm queue add` that authorizes ITEM's guard and keeps how it was queued: a later add replaces the entry, so
-    the bare --expected-head form would drop --fixes-main or the main-failure lane (and its hold on a red main)."""
-    head, number = item.get("reviewed_head") or item.get("guarded_head"), item["pr"]
-    words = [f"sm queue add {number}"]
+def queue_command(item: dict[str, Any]) -> str:
+    """The `sm queue add` that names the review of ITEM with its main-failure lane, and that it repairs main: a review and a
+    lane are not kept when a command leaves them out (`marks`)."""
+    head = item.get("reviewed_head") or item.get("guarded_head")
+    words = [f"sm queue add {str(item.get('key') or item['pr']).replace('#', '')}"]  # `plugins 38`, as `sm queue add` reads it
     lane = next(((flag, option) for field, flag, option in LANES if item.get(field)), None)
     if lane:
         words += [f'{lane[0]} "PURPOSE"', f"{lane[1]} {head}", '--reviewed "REVIEW"']
         if item.get("mitigation_main"):
             words.append('--mitigation-evidence "EVIDENCE"')
-    elif item.get("fixes_main"):
-        words += ["--fixes-main"] + (['--reviewed "REVIEW"', f"--reviewed-head {head}"] if item.get("reviewed_head") else [f"--expected-head {head}"])
-    else:
-        words.append(f"--expected-head {head}")
-    return " ".join([*words, '--authorize-guard "REASON"'])
+        return " ".join(words)
+    words += ["--fixes-main"] if item.get("fixes_main") else []
+    words += ['--reviewed "REVIEW"', f"--reviewed-head {head}"] if item.get("reviewed_head") else []
+    return " ".join(words)
+
+
+def authorize_command(item: dict[str, Any]) -> str:
+    """The whole `sm queue add` that authorizes ITEM's guard, pinned to its head: by its lane, by the review of a repair, else
+    by --expected-head."""
+    pinned = any(item.get(field) for field, _, _ in LANES) or (item.get("fixes_main") and item.get("reviewed_head"))
+    pin = "" if pinned else f" --expected-head {item.get('reviewed_head') or item.get('guarded_head')}"
+    return f'{queue_command(item)}{pin} --authorize-guard "REASON"'
 
 
 def clearing_command(q: Any, item: dict[str, Any]) -> str:

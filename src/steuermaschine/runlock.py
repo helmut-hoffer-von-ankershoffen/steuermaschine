@@ -566,12 +566,14 @@ class RunLock:
         first already: then this one holds nobody and waits like the others."""
         self._prepare()
         handle: IO[str] | None = None
+        hung = False
         for _ in range(20):  # who looks holds the lock for a moment
             if (handle := _try_lock(self.p.repair)) is not None:
                 break
-            if self._repair()[0] >= self.p.repair_seconds:  # that one hangs and holds nobody any more: its lock stays with its own file
+            before, hung = hung, self._repair()[0] >= self.p.repair_seconds
+            if before and hung:  # that one hangs and holds nobody any more: its lock stays with its own file
                 self.p.repair.unlink(missing_ok=True)
-            else:
+            else:  # seen once is not enough: one that starts this moment has the lock, and the file still names an old repair
                 self.clock.sleep(0.1)
         if handle is None:
             yield self.repairing() or "another worktree"

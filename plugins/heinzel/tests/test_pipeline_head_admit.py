@@ -228,6 +228,24 @@ def test_a_pr_that_is_queued_already_is_queued_again_as_the_repair(tmp_path, row
         assert bool(head_admit.queue_probe(ctx)) is adopted
 
 
+@pytest.mark.parametrize(("row", "inputs", "adopted"), [
+    ({}, {"authorize_guard": "read"}, False),
+    ({"authorized_head": HEAD}, {"authorize_guard": "read"}, True),
+    ({"authorized_head": "b" * 40}, {"authorize_guard": "read"}, False),  # given for another head
+    ({"authorized_head": HEAD}, {"authorize_guard": "read", "fixes_main": "yes"}, False),
+    ({"authorized_head": HEAD, "fixes_main": True}, {"authorize_guard": "read", "fixes_main": "yes"}, True),
+    ({"authorized_head": HEAD, "fixes_main": True}, {}, True),
+    ({"reviewed_head": HEAD}, {"authorize_guard": "read", "reviewed": "review: R"}, True),  # a review wins, the authorization is not queued
+    ({"status": "merging"}, {"authorize_guard": "read"}, True)])
+def test_a_pr_that_is_queued_already_is_queued_again_with_its_authorization(tmp_path, row, inputs, adopted):
+    """Else a second `sm ship --authorize-guard` said nothing and gave the queue nothing, and the PR stood there."""
+    rt = runtime(tmp_path, FakeGh().on("pr view 812", PR_VIEW))
+    entry = QueueEntry(**{"key": "812", "repo": "o/core", "pr": "812", "status": "queued", "guarded_head": HEAD, **row})
+    common.OVERRIDE["queue list"] = lambda **kw: QueueList(entries=[entry])
+    with native(rt):
+        assert bool(head_admit.queue_probe(context(rt, tmp_path / "wt", inputs, {"pr": 812, "guard": "done"}))) is adopted
+
+
 def test_the_queue_probe_adopts_a_pr_already_in_the_queue(tmp_path):
     rt = runtime(tmp_path, FakeGh().on("pr view 812", PR_VIEW))
     entry = QueueEntry(key="812", repo="o/core", pr="812", status="merging", guarded_head=HEAD)
