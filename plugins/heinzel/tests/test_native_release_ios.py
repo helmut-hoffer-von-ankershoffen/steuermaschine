@@ -1,6 +1,7 @@
 """release ios, native: the scripted Mini (git, xcodebuild, the tag's testflight and verifier) in a temporary state
 directory. No test starts a process, reads the network or sleeps."""
 
+import fcntl
 import hashlib
 import json
 import os
@@ -1554,6 +1555,26 @@ def test_one_run_waits_out_apples_seventy_minutes_by_default(tmp_path):
     assert out.exit_code == 0 and m.receipt()["clean"]
     assert sum(m.rt.providers.clock.slept) == 70 * 60
     assert ios.CONFIRM_WAIT_MINUTES == 120 and release_ios.IosSettings().ios_wait_minutes == 120
+
+
+def lock_free(rt):
+    """Whether a switch of the live sm would get the writers' lock now."""
+    with (Path(rt.project.home) / "writers.lock").open("a") as handle:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return False
+        return True
+
+
+def test_the_step_holds_the_writers_lock_only_while_it_writes_a_receipt(tmp_path, monkeypatch):
+    """Archive, upload and Apple's processing take an hour; a switch of the live sm waits for none of them."""
+    m = Mini(tmp_path)
+    seen, renamed = [], Path.replace
+    m.commands.on(["xcodebuild", "archive"], lambda argv: seen.append(("archive", lock_free(m.rt))) or m.archive(argv))
+    monkeypatch.setattr(Path, "replace", lambda self, target: seen.append((Path(target).parent.name, lock_free(m.rt))) or renamed(self, target))
+    assert m.run().exit_code == 0
+    assert set(seen) == {("archive", True), ("ios", False), ("submissions", False)}
 
 
 # ----------------------------------------------------------------------------- gxtue follow-ups: heartbeat, Retry-After, back-off bounds

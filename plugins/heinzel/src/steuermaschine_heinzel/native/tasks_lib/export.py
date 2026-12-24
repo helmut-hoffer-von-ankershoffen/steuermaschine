@@ -32,6 +32,8 @@ from steuermaschine.github.author import masked
 from steuermaschine.protocols import Busy
 
 from ... import state as statedir
+from ..coord_lib.base import setting, tracker_dir
+from . import schema
 
 FILE = "tracker.json"
 FORMAT = 1
@@ -70,11 +72,11 @@ class Export:
         return [row for row in self.beads if row.get("status") in wanted]
 
     def startable(self) -> list[dict[str, Any]] | None:
-        """The beads of `bd ready`; None when the export does not know them."""
+        """The beads of `bd ready` in the order we work in; None when the export does not know them."""
         if self.ready is None:
             return None
         known = {row["id"]: row for row in self.beads}
-        return [known[full] for full in self.ready if full in known]
+        return schema.work_order([known[full] for full in self.ready if full in known])
 
 
 def path() -> Path:
@@ -113,6 +115,15 @@ def load(root: str | Path) -> Export | None:
                       state=str(data.get("state") or ""))
     except (OSError, ValueError, KeyError, TypeError, AttributeError, Refuse):  # Refuse: this Mac's state is not migrated yet
         return None
+
+
+def bugs(settings: Any) -> str:
+    """The BUGS line of bare `sm`, from the export alone (no tracker call); "" without one."""
+    try:
+        found = load(tracker_dir(settings))
+    except Refuse:  # no tracker is configured
+        return ""
+    return schema.bug_line(found.beads, schema.load(), str(setting(settings, "coord_bead_prefix"))) if found else ""
 
 
 def tell_age(found: Export, now: float, say: Callable[[str], None]) -> None:
@@ -197,13 +208,13 @@ def _write(sync: Any, limit: float) -> str:
 
 
 def _ready(sync: Any, limit: float) -> list[str] | None:
-    """The ids `bd ready` names. Which bead waits for another is the tracker's own rule, so it is asked, not computed."""
+    """The ids `bd ready` names, in the order we work in. Which bead waits for another is the tracker's own rule, so it is asked."""
     done = sync.commands.run(["bd", "ready", "--json", "--limit", "0"], cwd=sync.root, env=sync.env, timeout=limit)
     try:
         rows = json.loads(done.out) if done.rc == 0 else None
     except ValueError:
         return None
-    return [str(row["id"]) for row in rows if isinstance(row, dict) and row.get("id")] if isinstance(rows, list) else None
+    return [str(row["id"]) for row in schema.work_order([row for row in rows if isinstance(row, dict) and row.get("id")])] if isinstance(rows, list) else None
 
 
 def retry(sync: Any, limit: float) -> None:

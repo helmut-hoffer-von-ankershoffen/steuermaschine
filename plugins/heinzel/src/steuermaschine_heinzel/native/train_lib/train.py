@@ -69,7 +69,7 @@ stopped (hz-release itself is resumable); active trains are the versions not don
 train) resets it after the cause is fixed. Dropping a candidate: `hz-release X --pause`, close its release PR, clear.
 Every start, stop and finish goes to hz-note. The owner is notified only when a release is published, accepted and
 verified live on the Mini, or for a blocker only the owner can clear (credentials, trusted publisher, permissions).
-Notification: the notifier provider (moved; the setting release_train_notify is the alarm's fallback command).
+Notification: the notifier provider.
 
 Tag-on-green-main (flag HZ_RELEASE_TAG_ON_MAIN, default OFF; tools/release_flow.py, core ADR 0144): hz-release then
 cuts a lean bump PR (bump/vX) that the queue merges at once, verifies the first-attempt full main run of that commit

@@ -30,6 +30,8 @@ LATER = ("ready", "building", "review", "shipped")  # the phases from `ready` on
 CHECKED = ("clarified", *LATER)  # the phases from `clarified` on (rule 11)
 PARKED = ("deferred", "pinned")  # statuses that keep any phase: put on ice, or a standing bead that is never closed
 DAY = 86400.0
+FROM_HZ, NEXT = "from-hz", "next"  # labels of the owner's board in hz: sent from there, and "this one next"
+MOMENT = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})")  # a time with its zone
 
 
 def schema_text() -> str:
@@ -118,9 +120,59 @@ def stamp(value: Any) -> float | None:
         return None
 
 
+def from_hz(row: dict[str, Any]) -> bool:
+    return FROM_HZ in labels(row)
+
+
+def urgency(row: dict[str, Any]) -> int:
+    return row["priority"] if isinstance(row.get("priority"), int) else 9
+
+
+def work_order(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """ROWS as given, but what the owner wants next goes before everything of its priority, his oldest wish first."""
+    out = [row for row in rows if NEXT not in labels(row)]
+    for row in sorted((row for row in rows if NEXT in labels(row)), key=lambda row: stamp(metadata(row).get("next_at")) or float("inf"), reverse=True):
+        out.insert(next((at for at, other in enumerate(out) if urgency(other) >= urgency(row)), len(out)), row)
+    return out
+
+
+def gaps(row: dict[str, Any], v: Vocab) -> list[str]:
+    """What the coordinator still fills in on a bead from the board: the owner writes a sentence, not our fields."""
+    if not from_hz(row) or row.get("status") == "closed":
+        return []
+    have, kind = {v.group_of(x) for x in labels(row)}, kind_of(row, v)
+    return [name for name in ("kind", "phase", "size", "repo", "area") if name not in have] + (["severity"] if kind == "bug" and "severity" not in have else []) \
+        + [f"## {h}" for h in missing_headings(str(row.get("description") or ""), kind, v)]
+
+
+def gap_line(rows: list[dict[str, Any]], v: Vocab, prefix: str) -> Finding | None:
+    """One warning for all beads of the board that lack a field, never a finding per bead."""
+    found = [(str(row.get("id", "")).removeprefix(prefix), missing) for row in rows if (missing := gaps(row, v))]
+    if not found:
+        return None
+    shown = "; ".join(f"{bead} {', '.join(missing)}" for bead, missing in found[:5]) + (f"; and {len(found) - 5} more" if len(found) > 5 else "")
+    return Finding(bead=FROM_HZ, rule="labels", message=f"{len(found)} from the owner's board lack a field: {shown}", fix="sm work set ID +size:VALUE +AREA", level="warn")
+
+
 def kind_of(row: dict[str, Any], v: Vocab) -> str | None:
     found = [x for x in labels(row) if x in v.kinds]
     return found[0] if len(found) == 1 else None
+
+
+def sort_of(row: dict[str, Any], v: Vocab) -> str:
+    """The kind of ROW for a list or a count: its label; without one a wish is a feature, else what the tracker calls it."""
+    return kind_of(row, v) or ("feature" if "wish" in labels(row) else str(row.get("issue_type") or ""))
+
+
+def bug_line(rows: list[dict[str, Any]], v: Vocab, prefix: str) -> str:
+    """How many bugs are open, and which of them are P0 and P1: `BUGS     47 open; P0 none; P1 abc, def`."""
+    bugs = [row for row in rows if row.get("status") not in ("closed", "pinned") and sort_of(row, v) == "bug"]
+
+    def named(priority: int) -> str:
+        ids = [str(row.get("id", "")).removeprefix(prefix) for row in bugs if row.get("priority") == priority]
+        return f"P{priority} " + ((", ".join(ids[:8]) + (f" and {len(ids) - 8} more" if len(ids) > 8 else "")) or "none")
+
+    return f"BUGS     {len(bugs) or 'none'} open" + (f"; {named(0)}; {named(1)}; sm work list bugs" if bugs else "")
 
 
 def phase_of(row: dict[str, Any]) -> str | None:
@@ -251,10 +303,10 @@ def lint(row: dict[str, Any], v: Vocab, ctx: Context) -> list[Finding]:
 
     m, labs, kind, phase = metadata(row), labels(row), kind_of(row, v), phase_of(row)
     closed = row.get("status") == "closed"
-    set_fix = f"sm work set {bead}"
+    set_fix, board = f"sm work set {bead}", from_hz(row)
     _schema(m, v, say, set_fix)
     _title(str(row.get("title") or ""), v, say, set_fix)
-    _labels(labs, closed, v, say, set_fix)
+    _labels(labs, closed, v, say, set_fix, board)
     if kind and row.get("issue_type") != v.kinds[kind]["type"]:
         say("kind", f"bd type is {row.get('issue_type')}, kind {kind} implies {v.kinds[kind]['type']}", f"sm work lint {bead} --fix")
     if not isinstance(row.get("priority"), int) or not 0 <= int(row["priority"]) <= 3:
@@ -266,15 +318,16 @@ def lint(row: dict[str, Any], v: Vocab, ctx: Context) -> list[Finding]:
     description = str(row.get("description") or "")
     if not description.strip():
         say("description", "no description", f"bd update {bead} --body-file F")
-    elif gone := missing_headings(description, kind, v):
+    elif not board and (gone := missing_headings(description, kind, v)):
         say("description", f"headings missing: {', '.join('## ' + h for h in gone)}", f"bd update {bead} --body-file F")
-    _bug(labs, m, kind, v, say, set_fix)
+    _bug(labs, m, kind, v, say, set_fix, board)
     if phase in LATER:
         _ready(row, m, labs, kind, phase, v, ctx, say)
     _checked(row, labs, kind, phase, v, say, set_fix)
-    _unclear(row, labs, phase, v, ctx, say)
     _epic(row, labs, kind, ctx, say)
-    _stale(row, m, labs, phase, v, ctx, say)
+    if not board:  # what the owner sent from hz waits for him or for us, it is never stale
+        _unclear(row, labs, phase, v, ctx, say)
+        _stale(row, m, labs, phase, v, ctx, say)
     _worktree(row, m, phase, closed, v, ctx, say, set_fix)
     return out
 
@@ -294,7 +347,7 @@ def _title(title: str, v: Vocab, say: Any, set_fix: str) -> None:
         say("title", f"title starts with a prefix: {title.split(':', 1)[0]!r}", f"sm work backfill   (or {set_fix} title=...)")
 
 
-def _labels(labs: list[str], closed: bool, v: Vocab, say: Any, set_fix: str) -> None:
+def _labels(labs: list[str], closed: bool, v: Vocab, say: Any, set_fix: str, board: bool) -> None:
     unknown = [x for x in labs if v.group_of(x) is None]
     if unknown:
         say("labels", f"not in the vocabulary: {', '.join(unknown)}", "sm work lint --fix   (renames), else " + set_fix + " " + " ".join("-" + x for x in unknown))
@@ -305,8 +358,8 @@ def _labels(labs: list[str], closed: bool, v: Vocab, say: Any, set_fix: str) -> 
             if n:
                 say("labels", "a closed bead keeps a phase label", f"{set_fix} -{counts[name][0]}")
             continue
-        if name == "severity":
-            continue  # rule 9
+        if name == "severity" or (board and not n):
+            continue  # rule 9; what a bead of the board lacks is one line for all of them (gap_line)
         if rule == "1" and n != 1:
             fix = f"{set_fix} +{name}:VALUE" if name == "size" else f"{set_fix} phase=VALUE" if name == "phase" else f"{set_fix} +{name.upper()}"
             say("labels", f"{n} {name} labels, exactly one needed" + (f" ({', '.join(counts[name])})" if n else ""), fix)
@@ -323,7 +376,7 @@ def _phase(row: dict[str, Any], m: dict[str, str], phase: str, v: Vocab, say: An
     if phase == "building" and not row.get("assignee"):
         say("phase", "phase building without an assignee", "sm work brief ...")
     if phase == "review" and not re.search(r"PR #\d+ open", str(row.get("notes") or "")):
-        say("phase", "phase review without a `PR #N open` note", "sm work tasks pr ID N open")
+        say("phase", "phase review without a `PR #N open` note", "sm work pr ID N open")
     if phase == "shipped" and not m.get("fixed_in"):
         say("phase", "phase shipped without fixed_in", f"{set_fix} fixed_in=VERSION")
 
@@ -359,9 +412,9 @@ def _versions(m: dict[str, str], closed: bool, ctx: Context, say: Any, set_fix: 
         say("versions", f"verified_in {verified} is before fixed_in {fixed}", f"{set_fix} verified_in=VERSION")
 
 
-def _bug(labs: list[str], m: dict[str, str], kind: str | None, v: Vocab, say: Any, set_fix: str) -> None:
+def _bug(labs: list[str], m: dict[str, str], kind: str | None, v: Vocab, say: Any, set_fix: str, board: bool) -> None:
     sev = [x for x in labs if v.group_of(x) == "severity"]
-    if kind == "bug" and len(sev) != 1:
+    if kind == "bug" and len(sev) != 1 and not (board and not sev):
         say("bug", f"{len(sev)} severity labels on a bug, exactly one needed", f"{set_fix} +sev:critical|major|minor|trivial")
     if kind != "bug":
         if sev:

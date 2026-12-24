@@ -80,8 +80,6 @@ class TaskList(Model):
     view: str = ""
 
     def render(self) -> list[str]:
-        if self.view == "due":
-            return [("OVERDUE " if r.overdue else "due     ") + r.line() for r in self.rows]
         more = len(self.rows) - SHOWN_ROWS
         return [r.line() for r in self.rows[:SHOWN_ROWS]] + ([f"... {more} more (sm --format json work list {self.view} has every row)"] if more > 0 else [])
 
@@ -149,6 +147,9 @@ def rows_of(text: str) -> list[dict[str, Any]] | None:
         rows = found.get("issues") if isinstance(found, dict) else found
         return rows if isinstance(rows, list) and all(isinstance(row, dict) for row in rows) else None
     return None
+
+
+STATUSES = ("open", "in_progress", "blocked", "deferred", "closed", "pinned", "hooked")  # the tracker's own words
 
 
 class Tracker:
@@ -267,7 +268,7 @@ class Tracker:
         if found is None and strict:
             said = (out.splitlines() or ["no output"])[0][:120]
             raise Refuse(f"the tracker's bead list is not JSON ({said}); nothing changed", "sm work show ID")
-        return found or []
+        return schema.work_order(found or []) if ready else found or []
 
     def row(self, i: dict[str, Any], now: float | None = None) -> TaskRow:
         t = dts(i)
@@ -278,7 +279,7 @@ class Tracker:
             notes.append(TaskNote(at=str(i.get("closed_at") or ""), text=f"Closed: {i['close_reason']}"))
         return TaskRow(bead=str(i["id"]).replace(self.prefix, ""), priority=i.get("priority"), assignee=i.get("assignee") or "",
                        due=time.strftime("%m-%d %H:%M", time.localtime(t)) if t else "", title=str(i.get("title", "")), overdue=None if now is None or not t else t < now,
-                       kind=schema.kind_of(i, vocab) or str(i.get("issue_type") or ""), status=str(i.get("status") or ""), phase=schema.phase_of(i) or "",
+                       kind=schema.sort_of(i, vocab), status=str(i.get("status") or ""), phase=schema.phase_of(i) or "",
                        repo=[x for x in labs if vocab.group_of(x) == "repo"], area=[x for x in labs if vocab.group_of(x) == "area"],
                        created=str(i.get("created_at") or ""), updated=str(i.get("updated_at") or ""), description=str(i.get("description") or ""), notes=notes)
 
@@ -310,10 +311,6 @@ class Tracker:
         if due:
             self.setdue(full, due)
         return TaskDone(action="claim", bead=bead, output=out)
-
-    def due_set(self, bead: str, when: str) -> TaskDone:
-        self.setdue(self.exact(bead), when)
-        return TaskDone(action="due-set", bead=bead, output="ok")
 
     def pr(self, bead: str, number: str, state: str = "open") -> TaskDone:
         """The `PR #N STATE` note, and the phase: open -> review, merged -> shipped with fixed_in (the target when it is
@@ -376,15 +373,16 @@ class Tracker:
         return TaskDone(action="done", bead=bead, output=self.close(full, evidence))
 
     # -- reads
-    def due(self, minutes: int = 60) -> TaskList:
-        now = self.clock.now()
-        lim = now + 60 * minutes
-        rows = [self.row(i, now) for i in sorted(self.jl("in_progress"), key=lambda i: dts(i) or 9e18) if (dts(i) or 9e18) <= lim]
-        return TaskList(rows=rows, view="due")
-
-    def ls(self, status: str = "in_progress") -> TaskList:
-        found = self.jl(ready=True) if status == "ready" else self.jl(None if status == "all" else status)
-        return TaskList(rows=[self.row(i) for i in found], view=status)
+    def ls(self, what: str = "in_progress") -> TaskList:
+        """The beads WHAT names: a tracker status (several with commas), `ready`, `all` that are open, or a kind (`bugs`). Another
+        word is refused before the tracker is asked: it took 14 seconds to say so."""
+        v = self.vocab()
+        kind = next((name for name in v.kinds if what in (name, f"{name}s")), "")
+        if not kind and what not in ("ready", "all") and not set(what.split(",")) <= set(STATUSES):
+            words = ["ready", "all", "bugs", "features", *STATUSES, *(name for name in v.kinds if name not in ("bug", "feature"))]
+            raise Refuse(f"'{what}' names no beads; these words do: {', '.join(words)}", "sm work list bugs", code=USAGE)
+        found = self.jl(ready=True) if what == "ready" else self.jl(None if kind or what == "all" else what)
+        return TaskList(rows=[self.row(i) for i in found if not kind or schema.sort_of(i, v) == kind], view=what)
 
     def show(self, bead: str) -> TaskShown:
         full = self.bid(bead)

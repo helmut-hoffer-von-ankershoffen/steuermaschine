@@ -171,11 +171,9 @@ def quiet_hours(now: float) -> bool:
 
 
 def notifier() -> str:
-    """The owner push command, the same route as the release train; '' when none is configured: a notification on this Mac."""
+    """The owner push command; '' when none is configured: a notification on this Mac."""
     chosen = wire.setting("alarm_notify")
-    if chosen == "off":
-        return ""
-    return str(chosen or wire.setting("release_train_notify") or "")
+    return "" if chosen == "off" else str(chosen or "")
 
 
 DELIVERY = "alarm-delivery"  # the alarm that says alarms reach nobody; it is recorded and shown, never pushed

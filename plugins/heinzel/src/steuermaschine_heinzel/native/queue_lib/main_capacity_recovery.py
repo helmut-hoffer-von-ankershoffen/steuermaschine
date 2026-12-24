@@ -10,7 +10,7 @@ from typing import Any
 from steuermaschine.protocols import Store
 
 from ..release_lib import candidate_capacity
-from . import core_policy, hzlib, main_capacity, main_checkpoint, main_lanes
+from . import core_policy, hzlib, main_capacity, main_lanes, main_runs
 from .release_candidate import job_inventory, require, source_bytes, valid_sha
 
 GREEN = ("success", "skipped", "neutral")
@@ -76,7 +76,7 @@ def assess(head: str, push_run: int, macos_run: int, *, api: Callable[[str], Any
     require(all(type(run) is int and run > 0 for run in (push_run, macos_run)) and push_run != macos_run,
             "invalid original pair IDs")
     policy = core_policy.at_commit_api(api, head)
-    runs = main_checkpoint.main_ci_inventory(api, head)
+    runs = main_runs.main_ci_inventory(api, head)
     require({push_run, macos_run} <= runs.keys(), "missing or competing exact-main runs")
     push, macos = runs[push_run], runs[macos_run]
     require(push[1:5] == ("push", *READY) and macos[1:5] == ("workflow_dispatch", 1, "completed", "failure")
@@ -125,7 +125,7 @@ def assess(head: str, push_run: int, macos_run: int, *, api: Callable[[str], Any
     logger = main_capacity.dependency_check(api, policy, head, workflow=workflow)
     verify_original_workload(workflow, policy, linux_jobs, mac_jobs, cancelled, logger)
     main_capacity.check_aggregate(aggregate, logger, cancelled, lambda _: raw_log)
-    require(main_checkpoint.main_ci_inventory(api, head) == runs
+    require(main_runs.main_ci_inventory(api, head) == runs
             and api("git/ref/heads/main")["object"]["sha"] == head, "main or run inventory changed")
     evidence = {"head": head, "push": linux_jobs, "macos": mac_jobs, "annotations": original_annotations,
                 "aggregate_log": raw_log.decode()}
@@ -140,7 +140,7 @@ def assess_scheduled(head: str, scheduled_run: int, *, api: Callable[[str], Any]
     require(valid_sha(head) and api("git/ref/heads/main")["object"]["sha"] == head, "main moved")
     require(type(scheduled_run) is int and scheduled_run > 0, "invalid original schedule ID")
     policy = core_policy.at_commit_api(api, head)
-    runs = main_checkpoint.main_ci_inventory(api, head)
+    runs = main_runs.main_ci_inventory(api, head)
     workflow_id, created = scheduled_anchor(runs, scheduled_run)
     original = api(f"actions/runs/{scheduled_run}")
     require(isinstance(original, dict) and original.get("id") == scheduled_run
@@ -171,7 +171,7 @@ def assess_scheduled(head: str, scheduled_run: int, *, api: Callable[[str], Any]
     raw_log = read_log(aggregate["id"])
     logger = main_capacity.dependency_check(api, policy, head, workflow=workflow)
     main_capacity.check_aggregate(aggregate, logger, cancelled, lambda _: raw_log)
-    require(main_checkpoint.main_ci_inventory(api, head) == runs
+    require(main_runs.main_ci_inventory(api, head) == runs
             and api("git/ref/heads/main")["object"]["sha"] == head, "main or run inventory changed")
     identity = candidate_capacity.digest({"head": head, "run": original, "jobs": jobs, "annotations": annotations,
                                           "aggregate_log": raw_log.decode()})
@@ -276,7 +276,7 @@ def _dispatch(store: Store, head: str, lane: str, original: dict[str, int], *,
         proof = assess()
         authorize()
         if isinstance(proof, ScheduledCapacityRecovery):
-            latest = main_checkpoint.main_ci_inventory(api, head)
+            latest = main_runs.main_ci_inventory(api, head)
             workflow_id, created = scheduled_anchor(latest, proof.scheduled_run)
             require((workflow_id, created.isoformat(), tuple(sorted(latest)))
                     == (proof.workflow_id, proof.scheduled_at, proof.prior_runs), "scheduled run inventory changed before dispatch")

@@ -55,7 +55,7 @@ def references(text: str, lead: bool) -> list[list[str]]:
 
 def test_every_command_a_help_or_hint_names_exists(tmp_path):
     paths = tree(tmp_path)
-    assert {"head admit", "release cut", "queue main-proof", "ci rerun"} <= set(paths)
+    assert {"head admit", "release cut", "ci rerun"} <= set(paths)
     missing = []
     rows = json.loads(invoke(app_runtime(tmp_path), ["--format", "json", "self", "tree", "--all"]).stdout)
     for row in rows:

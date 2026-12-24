@@ -43,30 +43,28 @@ class GitHubProcess:
         return Result(0, json.dumps([{k: v for k, v in {LISTED.get(k, k): v for k, v in row.items()}.items() if k in fields} for row in self.rows]))
 
 
-def runner(github: GitHubProcess) -> tuple[DeadRuns, list[str]]:
-    said: list[str] = []
-    return DeadRuns(github.run, lambda: NOW, said.append), said
+def runner(github: GitHubProcess) -> DeadRuns:
+    return DeadRuns(github.run, lambda: NOW)
 
 
-def test_the_recorded_run_is_in_no_listing_and_is_named_once():
+def test_the_recorded_run_is_in_no_listing_and_nothing_is_said_about_it(capsys):
     github = GitHubProcess(RECORDED, LIVE)
-    dead, said = runner(github)
+    dead = runner(github)
     gh = Gh(dead, REPO)
     assert [run.id for run in GitHub(dead, REPO).active().runs] == ["5"]
     rows, why, truncated = gh.pages("actions/runs", {"status": "queued"}, key="workflow_runs")
     assert ([row["id"] for row in rows], why, truncated) == ([5], "", False)
     assert gh.json(["api", f"repos/{REPO}/actions/runs?status=queued&per_page=100"])["total_count"] == 1  # readers that compare the count
-    named = f"47899874103 ({RECORDED['name']} on main, since 2026-12-07)"
-    assert said == [f"sm: left out, queued for more than a day without a job, GitHub never starts it: {named}"]
+    assert capsys.readouterr() == ("", "")
     assert len([call for call in github.calls if "/jobs" in call[-1]]) == 1
 
 
 @pytest.mark.parametrize("status", [["--status", "queued"], ["--status=queued"], ["-s", "queued"], []])
 def test_a_reader_that_asks_for_one_field_gets_that_field_without_the_dead_run(status):
     github = GitHubProcess(RECORDED, LIVE)
-    dead, said = runner(github)
+    dead = runner(github)
     done = dead.run(["gh", "run", "list", "-R", REPO, *status, "--json", "headBranch", "--limit", "50"])
-    assert json.loads(done.out) == [{"headBranch": "main"}] and len(said) == 1
+    assert json.loads(done.out) == [{"headBranch": "main"}]
     assert f"repos/{REPO}/actions/runs/47899874103/jobs?per_page=1" in github.calls[1]
 
 
@@ -77,20 +75,20 @@ def test_a_reader_that_asks_for_one_field_gets_that_field_without_the_dead_run(s
     ({**RECORDED, "status": "in_progress"}, '{"total_count": 0}'), ({**RECORDED, "created_at": "", "run_started_at": None, "updated_at": "soon"}, '{"total_count": 0}'),
 ])
 def test_what_is_not_proved_dead_stays(row, jobs):
-    dead, said = runner(GitHubProcess(row, jobs={RECORDED["id"]: jobs}))
-    assert Gh(dead, REPO).json(["api", f"repos/{REPO}/actions/runs"])["workflow_runs"] == [row] and not said
+    dead = runner(GitHubProcess(row, jobs={RECORDED["id"]: jobs}))
+    assert Gh(dead, REPO).json(["api", f"repos/{REPO}/actions/runs"])["workflow_runs"] == [row]
 
 
 def test_a_day_is_the_limit():
     start = datetime.fromisoformat(RECORDED["created_at"]).timestamp()
     for age, left in ((DEAD_AFTER, 1), (DEAD_AFTER + 1, 0)):
-        dead = DeadRuns(GitHubProcess(RECORDED).run, lambda age=age: start + age, lambda _text: None)
+        dead = DeadRuns(GitHubProcess(RECORDED).run, lambda age=age: start + age)
         assert len(json.loads(dead.run(["gh", "run", "list", "--json", "databaseId"]).out)) == left
 
 
 def test_one_page_of_several_stays_as_it_is():
-    dead, said = runner(GitHubProcess(RECORDED, LIVE, total=140))
-    assert Gh(dead, REPO).json(["api", f"repos/{REPO}/actions/runs?status=queued"])["total_count"] == 140 and not said
+    dead = runner(GitHubProcess(RECORDED, LIVE, total=140))
+    assert Gh(dead, REPO).json(["api", f"repos/{REPO}/actions/runs?status=queued"])["total_count"] == 140
 
 
 @pytest.mark.parametrize("argv", [
@@ -111,7 +109,7 @@ def test_a_failed_or_unreadable_listing_is_handed_on():
         assert dead.run(["gh", "api", f"repos/{REPO}/actions/runs"]) is answer
 
 
-def test_every_command_runs_behind_it(tmp_path: Path, monkeypatch, capsys):
+def test_every_command_runs_behind_it(tmp_path: Path, monkeypatch):
     """The one runner of a command, and it is still the runner that starts processes (some callers ask)."""
     commands = core_providers(tmp_path).commands
     assert isinstance(commands, Subprocess)
@@ -119,4 +117,3 @@ def test_every_command_runs_behind_it(tmp_path: Path, monkeypatch, capsys):
     monkeypatch.setattr(Subprocess, "run", lambda _self, argv, **kw: github.run(argv, **kw))
     fresh = core_providers(tmp_path).commands
     assert json.loads(fresh.run(["gh", "run", "list", "--status", "queued", "--json", "createdAt"]).out) == []
-    assert "47899874103" in capsys.readouterr().err

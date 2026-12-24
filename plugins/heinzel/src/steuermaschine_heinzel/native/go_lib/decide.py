@@ -13,7 +13,6 @@ from .words import Words, q
 
 ACTIVE = {"queued", "in_progress", "waiting", "requested", "pending"}
 BAD = {"FAILURE", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE", "ERROR"}
-MAX_VAR = 48 * 1024  # the size limit of one focused-plan variable
 SONAR_CHECK = "SonarCloud Code Analysis"
 RANK = ["candidate-failed", "candidate-running", "main-red", "published-held", "published-not-live", "pipeline-failed", "apply-running", "pipeline-running",
         "pr-queued-stalled", "pr-queued", "pr-green", "admitted-not-pushed", "apply-refused", "pipeline-interrupted", "pipeline-stale",
@@ -49,6 +48,11 @@ def version_key(text: str) -> tuple[versions.Version, ...]:
         return (versions.key(text),)
     except ValueError:
         return ()
+
+
+def past(version: str, latest: str) -> bool:
+    """A release older than the newest final is over, whatever its state files say."""
+    return bool(latest) and version_key(str(version)) < version_key(latest)
 
 
 def classify_pr(pr: dict) -> dict:
@@ -220,12 +224,15 @@ def decide(s: dict, now: float, w: Words | None = None, stall_minutes: int = 15)
     procs = [p for p in get("procs", []) if isinstance(p, dict)]
 
     # 1. candidate
+    latest = get("releases", {}).get("latest", "")
     cand = candidate(runs, prs, rel.get("active"))
+    if cand and cand["pr"] is None and past(cand["version"], latest):
+        cand = None
     tail_version = get("train", {}).get("active_tail")
     receipt = rel.get("active") or {}
     if not tail_version and not receipt.get("finished") and receipt.get("freeze_lifted_at"):
         tail_version = receipt.get("version")
-    if tail_version and (not cand or (cand["pr"] is None and cand["version"] == tail_version)):
+    if tail_version and not past(tail_version, latest) and (not cand or (cand["pr"] is None and cand["version"] == tail_version)):
         items.append(item("release-tail", f"release v{tail_version} is past the tag; release tail pending",
                           w.release_why(tail_version), "live"))
     elif cand:
@@ -253,7 +260,6 @@ def decide(s: dict, now: float, w: Words | None = None, stall_minutes: int = 15)
         items.append(item("main-pending", f"main {main_sha[:8]} CI running (run {ci['run']})", None, "red", f"main CI run {ci['run']}"))
 
     # 3. published, not live
-    latest = get("releases", {}).get("latest", "")
     mini = get("mini", {})
     held = mini.get("held") or ""
     rejected = mini.get("rejected") if isinstance(mini.get("rejected"), dict) else None
@@ -515,15 +521,16 @@ def facts(s: dict, ci: dict, cand: dict | None, active_runs: list[dict]) -> list
         kind = s["main_workload"] if known(s["main_workload"]) and isinstance(s["main_workload"], dict) else {}
         ran = kind.get("workload") if ci.get("run") and kind.get("run") == ci["run"] else "unknown"
         label = ", " + WORKLOAD_LABEL.get(ran, WORKLOAD_LABEL["unknown"])
-    out.append(f"main: unknown: {main['unknown']}" if not known(main) else f"main {main.get('sha', '')[:8]} CI {ci['state']}"
-               + (f" (run {ci['run']}{label})" if ci.get("run") else ""))
+    out.append((f"main: unknown: {main['unknown']}" if not known(main) else f"main {main.get('sha', '')[:8]} CI {ci['state']}"
+                + (f" (run {ci['run']}{label})" if ci.get("run") else "")) + "; " + running(s.get("active_runs") or {}, active_runs))
     rel = s.get("releases")
+    latest = rel.get("latest") or "" if known(rel) and rel else ""
     mini = s.get("mini") if known(s.get("mini")) else {}
     if known(rel):
         out.append(f"latest release v{rel.get('latest')}; Mini CLI {mini.get('cli', 'unknown')}"
                    + (f"; live: {mini['live'][:70]}" if mini.get("live") else " (live not probed; --live)"))
-    out.append(f"candidate: {'v' + cand['version'] + ' ' + cand['state'] if cand else 'none'}")
     release = s.get("release") if known(s.get("release")) else {}
+    out.append(f"candidate: {'v' + cand['version'] + ' ' + cand['state'] if cand else build_words((release or {}).get('build') or {}, latest)}")
     if release.get("dropped"):
         out.append("dropped candidates: " + ", ".join(release["dropped"]))
     queue = s.get("queue")
@@ -534,33 +541,44 @@ def facts(s: dict, ci: dict, cand: dict | None, active_runs: list[dict]) -> list
     if holds.get("files"):
         out.append("holds: " + ", ".join(holds["files"]))
     train = s.get("train")
-    if known(train) and (train.get("trains") or train.get("tails")):
-        out.append("train: " + "; ".join((train.get("trains") or train.get("tails"))[:2])[:150])
-    inventory = s.get("active_runs") or {}
-    if known(inventory) and inventory.get("complete") is True:
-        out.append("active runs: " + (", ".join(f"{r['databaseId']} {r.get('workflowName', '')} {r.get('headBranch', '')}"
-                                               for r in active_runs[:4]) or "none (idle window open)"))
-        window = [r for r in active_runs if str(r.get("headBranch", "")).startswith("validation/")]
-        if window:
-            out.append(f"hosted window in flight ({len(window)} validation runs): "
-                       + ", ".join(f"{r['databaseId']} {r['headBranch']}" for r in window[:8]) + (" ..." if len(window) > 8 else ""))
-    else:
-        out.append("active runs: unknown/incomplete inventory; idle not established")
-        if active_runs:
-            out.append("observed active runs: " + ", ".join(str(r["databaseId"]) for r in active_runs[:4]))
+    if known(train) and (going := unfinished(train, latest)):
+        out.append("train: " + "; ".join(going[:2])[:150])
     rehearse = s.get("rehearse") if known(s.get("rehearse")) else {}
     if isinstance(rehearse, dict) and (rehearse.get("last") or rehearse.get("current")):
         last, current = rehearse.get("last") or {}, rehearse.get("current")
         out.append("rehearsal: " + (f"running main {str(current.get('main'))[:8]}; " if current else "")
                    + (f"last {last.get('verdict')} main {str(last.get('main'))[:8]}" if last else "no verdict yet"))
-    builders = s.get("builders")
-    if known(builders) and isinstance(builders, dict) and "cap" in builders:
-        at = builders["working"] >= builders["cap"]
-        out.append(f"builders: {builders['working']} of {builders['cap']} working" + (": at the cap, brief no new builder until one ends" if at else ""))
-    slots = s.get("slots")
-    if known(slots) and slots:
-        out.append("focused slots: " + ", ".join(f"{k.replace('FOCUSED_CI_PLANS', 'PLANS')} {v * 100 // MAX_VAR}%" for k, v in slots.items()))
+    ready = s.get("ready") if known(s.get("ready")) else None
+    if ready and ready.get("count"):
+        first = ", ".join(f"{b['bead']} (P{b['priority']}{', the owner wants it next' if b.get('next') else ''})" for b in ready.get("first") or [])
+        out.append(f"work: {ready['count']} ready, first {first}; sm work list ready")
     return out
+
+
+def running(inventory: dict, active_runs: list[dict]) -> str:
+    """How many runs go now. A list that was not read to its end proves no silence."""
+    if known(inventory) and inventory.get("complete") is True:
+        return f"{len(active_runs) or 'no'} run{'s' * (len(active_runs) != 1)} active"
+    return "active runs unknown" + (f", {len(active_runs)} seen" if active_runs else "")
+
+
+def unfinished(train: dict, latest: str) -> list[str]:
+    """The trains under way and the release tails that are not accepted. What is accepted, or older than the newest final, is history."""
+    def version(line: str) -> str:
+        return line.removeprefix("train v").split(" ")[0].rstrip(":")
+
+    lines = train.get("trains") or [t for t in train.get("tails") or [] if " tail: ACCEPTED" not in t]
+    return [line for line in lines if not past(version(line), latest)]
+
+
+def build_words(build: dict, latest: str) -> str:
+    """The newest build the timer or a person asked for (`sm release build`), while no final is newer; else none."""
+    version, state = str(build.get("version") or ""), build.get("state")
+    if not version or (latest and version_key(version) <= version_key(latest)):
+        return "none"
+    words = {"cutting": "is being cut", "tagged": f"is tagged, not public yet (Publish, signing, TestFlight); sm why {version}", "published": "is public as a pre-release",
+             "failed": f"failed; sm why {version}"}
+    return f"v{version} {words.get(str(state), f'is {state}')}"
 
 
 def render(d: dict, limit: int = 8) -> list[str]:

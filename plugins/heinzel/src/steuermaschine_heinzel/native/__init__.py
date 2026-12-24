@@ -9,7 +9,6 @@ from steuermaschine.native import collect
 
 from . import (
     admission,
-    adr,
     affected,
     agents,
     alarm,
@@ -43,7 +42,6 @@ from . import (
     loadguard,
     lock,
     loops,
-    merge_ledger,
     merge_ready,
     merges,
     mini,
@@ -85,12 +83,10 @@ from . import (
     velocity,
     why,
     why_subject,
-    work,
 )
 
 MODULES: list[Any] = [
     admission,
-    adr,
     packet,
     release_admit,
     affected,
@@ -126,7 +122,6 @@ MODULES: list[Any] = [
     loadguard,
     loops,
     lock,
-    merge_ledger,
     merge_ready,
     merges,
     mini,
@@ -166,7 +161,6 @@ MODULES: list[Any] = [
     velocity,
     why,
     why_subject,
-    work,
 ]
 
 

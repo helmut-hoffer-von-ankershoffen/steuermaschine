@@ -115,52 +115,6 @@
  },
  {
   "case": 15,
-  "function": "admission_alarms",
-  "result": [
-   {
-    "cls": "WARN",
-    "key": "admission-blocked",
-    "text": "ADMISSION blocked by 2 active uncovered run(s) > 20 min: 11 CI on fix/a in_progress 50 min; 12 CI on rehearsal/x queued 30 min; hz-rehearse cancel frees the rehearsal/* runs"
-   }
-  ]
- },
- {
-  "case": 16,
-  "function": "admission_alarms",
-  "result": [
-   {
-    "cls": "INFO",
-    "key": "admission-blocked",
-    "text": "ADMISSION idle; a prepare/apply now would wait for 1 active uncovered run(s) > 20 min: 11 CI on main in_progress 50 min"
-   }
-  ]
- },
- {
-  "case": 17,
-  "function": "admission_alarms",
-  "result": []
- },
- {
-  "case": 18,
-  "function": "slot_alarm",
-  "result": {
-   "cls": "WARN",
-   "key": "registry-slots",
-   "text": "REGISTRY focused slots have 2452 B free (< 4000): retire heads before the next admission; hz-status"
-  }
- },
- {
-  "case": 19,
-  "function": "slot_alarm",
-  "result": null
- },
- {
-  "case": 20,
-  "function": "slot_alarm",
-  "result": null
- },
- {
-  "case": 21,
   "function": "release_alarm",
   "result": {
    "cls": "ALERT",
@@ -169,7 +123,7 @@
   }
  },
  {
-  "case": 22,
+  "case": 16,
   "function": "release_alarm",
   "result": {
    "cls": "ALERT",
@@ -178,22 +132,22 @@
   }
  },
  {
-  "case": 23,
+  "case": 17,
   "function": "release_alarm",
   "result": null
  },
  {
-  "case": 24,
+  "case": 18,
   "function": "release_alarm",
   "result": null
  },
  {
-  "case": 25,
+  "case": 19,
   "function": "release_alarm",
   "result": null
  },
  {
-  "case": 32,
+  "case": 20,
   "function": "required_contexts",
   "result": [
    "CI OK",
@@ -201,7 +155,7 @@
   ]
  },
  {
-  "case": 33,
+  "case": 21,
   "function": "required_contexts",
   "result": [
    "CI OK",
@@ -210,7 +164,7 @@
   ]
  },
  {
-  "case": 34,
+  "case": 22,
   "function": "required_contexts",
   "result": [
    "CI OK",

@@ -14,8 +14,7 @@
    "dropped candidates: 0940-candidate, 0940b-candidate",
    "queue: empty; freeze off; nothing queued",
    "train: 0.9.38 tail: ACCEPTED, acceptance run 43137708342; 0.9.39 tail: ACCEPTED, acceptance run 43158281029",
-   "active runs: none (idle window open)",
-   "focused slots: PLANS 97%, PLANS_V2_0 81%, PLANS_V2_1 78%"
+   "active runs: none (idle window open)"
   ],
   "kind": "apply-running",
   "next": null,
@@ -3120,11 +3119,6 @@
   "since_tag": {
    "count": 12
   },
-  "slots": {
-   "FOCUSED_CI_PLANS": 47970,
-   "FOCUSED_CI_PLANS_V2_0": 39935,
-   "FOCUSED_CI_PLANS_V2_1": 38435
-  },
   "tools": {
    "drop_candidate": false,
    "hz-preflight-head": true,
@@ -3138,5 +3132,5 @@
    "trains": []
   }
  },
- "text": "PHASE    admission apply running (pid 68567, 01:25) for ~/Code/tmp-pr-fill/admit-B/e2e-daemon-race/predict/bound-f19a3782232c/packet.json\nNEXT     nothing runnable now\nWAITING  apply pid 68567 to print its receipt path; then run hz-go again\nTRAP     Idle window: apply needs zero active Actions runs and takes the queue, train and release locks; start nothing (push, dispatch, rerun) until it reports success.\nALSO     focus v0.9.40: fix/e2e-daemon-restart-race 5e4095270 local, unpushed, no packet (validated by run 43302281394)\n         backlog: PR #690 (fix/cgdn-prerelease-hold cb15803c6) every check green but BLOCKED -> hz-why 690\n         backlog: PR #784 (feat/py-bundle-0912b 45654064e) red: Focused tests (python), CI OK, coverage-floor -> hz-faillog 784\nASIDE    PR #630 (feat/audio-halo-swarm a18d5f62e) conflicts with main\n         PR #585 (ci/affected-selector 017a00b0b) conflicts with main\n         8 packets admitted at an older main and not on the remote (merged and deleted, or abandoned): fix/e2e-details-journeys-2, ci/consumer-pin-0940, feat/web-wave-3, feat/web-wave-2, feat/web-wave-1, fix/update-daemon-lifecycle ...\nSTATE    focus: fix/e2e-daemon-restart-race 5e4095270 for v0.9.40 (e2e details journeys fix; blocks the 0.9.40 cut)\n         main f19a3782 CI green (run 43307443399)\n         latest release v0.9.39; Mini CLI 0.9.39 (live not probed; --live)\n         candidate: none\n         dropped candidates: 0940-candidate, 0940b-candidate\n         queue: empty; freeze off; nothing queued\n         train: 0.9.38 tail: ACCEPTED, acceptance run 43137708342; 0.9.39 tail: ACCEPTED, acceptance run 43158281029\n         active runs: none (idle window open)\n         focused slots: PLANS 97%, PLANS_V2_0 81%, PLANS_V2_1 78%"
+ "text": "PHASE    admission apply running (pid 68567, 01:25) for ~/Code/tmp-pr-fill/admit-B/e2e-daemon-race/predict/bound-f19a3782232c/packet.json\nNEXT     nothing runnable now\nWAITING  apply pid 68567 to print its receipt path; then run hz-go again\nTRAP     Idle window: apply needs zero active Actions runs and takes the queue, train and release locks; start nothing (push, dispatch, rerun) until it reports success.\nALSO     focus v0.9.40: fix/e2e-daemon-restart-race 5e4095270 local, unpushed, no packet (validated by run 43302281394)\n         backlog: PR #690 (fix/cgdn-prerelease-hold cb15803c6) every check green but BLOCKED -> hz-why 690\n         backlog: PR #784 (feat/py-bundle-0912b 45654064e) red: Focused tests (python), CI OK, coverage-floor -> hz-faillog 784\nASIDE    PR #630 (feat/audio-halo-swarm a18d5f62e) conflicts with main\n         PR #585 (ci/affected-selector 017a00b0b) conflicts with main\n         8 packets admitted at an older main and not on the remote (merged and deleted, or abandoned): fix/e2e-details-journeys-2, ci/consumer-pin-0940, feat/web-wave-3, feat/web-wave-2, feat/web-wave-1, fix/update-daemon-lifecycle ...\nSTATE    focus: fix/e2e-daemon-restart-race 5e4095270 for v0.9.40 (e2e details journeys fix; blocks the 0.9.40 cut)\n         main f19a3782 CI green (run 43307443399)\n         latest release v0.9.39; Mini CLI 0.9.39 (live not probed; --live)\n         candidate: none\n         dropped candidates: 0940-candidate, 0940b-candidate\n         queue: empty; freeze off; nothing queued\n         train: 0.9.38 tail: ACCEPTED, acceptance run 43137708342; 0.9.39 tail: ACCEPTED, acceptance run 43158281029\n         active runs: none (idle window open)"
 }

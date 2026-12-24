@@ -73,12 +73,8 @@ def test_the_release_gate_reader_proves_empty_steps_jobs_by_their_log(monkeypatc
     assert jobs[0]["steps"][0]["name"] == job_proof.LOG_PROVEN and jobs[1] is other and jobs[2] is never
 
 
-def test_the_pinned_reader_and_the_checkpoint_keep_the_runner_and_steps_check():
+def test_the_pinned_reader_keeps_the_runner_and_steps_check():
     import inspect
 
-    from steuermaschine_heinzel.native.queue_lib import main_checkpoint
-
-    assert 'job["runner_id"] > 0 and job.get("steps")' in inspect.getsource(rc.check_jobs)  # the pinned reader keeps the check
+    assert 'job["runner_id"] > 0 and job.get("steps")' in inspect.getsource(rc.check_jobs)
     assert "check_jobs(jobs, run, expected_head" in inspect.getsource(rc.validate)
-    source = inspect.getsource(main_checkpoint.merged_candidate)
-    assert "job_proof.log_proven(job, run_id," in source and "read(job_log_path(job_id), MAX_JOB_LOG)" in source and "and job.get(\"steps\")" in source

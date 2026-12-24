@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 from steuermaschine_heinzel import state as statedir
-from steuermaschine_heinzel.native.queue_lib import main_capacity, main_checkpoint, main_tip
+from steuermaschine_heinzel.native.queue_lib import main_capacity, main_runs, main_tip
 
 RUN = 42906326430
 SHA = "e3dc6ee2325505e542b1f707a371ef8896e17903"
@@ -251,7 +251,7 @@ jobs:
         assert path == f"contents/{policy.workflow}?ref={SHA}"
         return {"type": "file", "encoding": "base64", "content": base64.b64encode(world["workflow"].encode()).decode()}
 
-    monkeypatch.setattr(main_checkpoint, "get", source)
+    monkeypatch.setattr(main_runs, "get", source)
     command = next(line.strip() for line in world["workflow"].splitlines() if "jq -r" in line)
     world["aggregate_verdict"] = "template"
 
@@ -397,7 +397,7 @@ jobs:
         assert path == f"contents/.github/workflows/ci.yml?ref={SHA}"
         return {"type": "file", "encoding": "base64", "content": base64.b64encode(world["workflow"].encode()).decode()}
 
-    monkeypatch.setattr(main_checkpoint, "get", source)
+    monkeypatch.setattr(main_runs, "get", source)
     world["log"] = {"bytes": AGGREGATE_LOG}
 
     def read_log(job_id):

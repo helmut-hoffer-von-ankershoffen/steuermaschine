@@ -83,17 +83,6 @@ class StatusGate(Model):
         return gate.gate_line(self.model_dump())
 
 
-class StatusSlots(Model):
-    used_bytes: dict[str, int]
-    limit_bytes: dict[str, int]
-    free_bytes: int
-    heads_left: int
-    source: str = "live"  # live | cache (the last hourly read, when GitHub did not answer)
-
-    def line(self) -> str:
-        return table.slot_line(self.used_bytes)
-
-
 class StatusPr(Model):
     pr: str  # "#390", "plugins #38"
     number: int
@@ -108,10 +97,9 @@ class StatusPr(Model):
 
 
 class Status(Model):
-    """The hourly view: merge gate, focused slots, pull requests."""
+    """The hourly view: merge gate, pull requests."""
 
     gate: list[StatusGate] = []
-    slots: StatusSlots | None = None
     prs: list[StatusPr] = []
     stale: list[StatusPr] = []  # unchanged for more than six hours
     no_owner: list[str] = []
@@ -122,6 +110,7 @@ class Status(Model):
     releases: str = ""  # builds last hour, last candidate and last release in one line, from the last `sm status --releases`
     first_try: str = ""  # PR runs green at the first try in one line, from the last `sm status --metrics`
     tracker: list[str] = []  # the tracker's sync per Mac (TRACKER, or ALARM past coord_tracker_sync_alarm_minutes)
+    bugs: str = ""  # how many bugs are open, with the ids of the open P0 and P1
     read_only: bool = True
     written: list[str] = []  # `--write`: what was moved and written
     view: str = Field("table", exclude=True)  # table | markdown | stale
@@ -134,9 +123,9 @@ class Status(Model):
             now = datetime.fromtimestamp(self.now, UTC)
             return [f"{r.pr}  unchanged {table.age(r.updated, now)}  {r.owner}  {r.summary}" for r in self.stale] + unknown
         markdown = self.view == "markdown"
-        head = ([self.this_host.line()] if self.this_host else []) + self.tracker
+        head = ([self.this_host.line()] if self.this_host else []) + self.tracker + ([self.bugs] if self.bugs else [])
         head = [*head, ""] if head and not markdown else []
-        lines = [g.line() for g in self.gate] + ([self.slots.line()] if self.slots else []) + [x for x in (self.releases, self.rc, self.first_try) if x]
+        lines = [g.line() for g in self.gate] + [x for x in (self.releases, self.rc, self.first_try) if x]
         out = [*head, "**Merge gate**", "", *[("- " if markdown else "") + line for line in lines], ""]
         out += table.render([p.model_dump() for p in self.prs], markdown).split("\n")
         while out and not out[-1]:
@@ -157,20 +146,6 @@ def fetch_prs(gh: Any, owner: str, repo: str) -> tuple[list[dict[str, Any]], str
         return [table.normalise(n) for n in data["data"]["repository"]["pullRequests"]["nodes"]], ""
     except (KeyError, TypeError):
         return [], f"could not list {repo}: no pull requests in the answer"
-
-
-def slots(w: probes.World) -> tuple[StatusSlots | None, str]:
-    source = "live"
-    try:
-        sizes = probes.probe_slots(w)
-    except (RuntimeError, KeyError, TypeError) as exc:
-        cached = legacy.slot_sizes_cache(w.state_dir)
-        if cached is None:
-            return None, f"focused slots: {exc}"
-        sizes, source = {str(k): int(v) for k, v in cached["sizes"].items()}, "cache"
-    free = table.slot_free(sizes)
-    return StatusSlots(used_bytes={n: sizes.get(n, 0) for n in table.SLOT_NAMES}, limit_bytes=dict(table.SLOT_LIMITS), free_bytes=free,
-                       heads_left=free // table.HEAD_BYTES, source=source), ""
 
 
 class PrTable(Model):
@@ -491,6 +466,17 @@ def tracker_sync() -> list[str]:
     return found.view().lines()
 
 
+def open_bugs() -> str:
+    """The BUGS line; nothing when no tracker is configured or it does not answer."""
+    from .tasks_lib import beads, schema
+
+    try:
+        tracker = beads.Tracker(runtime())
+        return schema.bug_line(tracker.jl(None), tracker.vocab(), tracker.prefix)
+    except Refuse:
+        return ""
+
+
 def collect(w: probes.World, view: str = "table", check: bool = False) -> Status:
     s = w.settings
     fetch = getattr(runtime().providers, "extra", {}).get("http_fetch") or urllib_fetch  # the one HTTP GET function; a test injects a fake
@@ -503,7 +489,6 @@ def collect(w: probes.World, view: str = "table", check: bool = False) -> Status
         listed = pool.map(lambda repo: fetch_prs(w.gh, owner, repo), prefixes)
         advisory = pool.map(lambda repo: gate.advisory_checks(w.gh, f"{owner}/{repo}"), prefixes)
         gates = pool.map(lambda repo: gate.gate_row(Sonar(f"{owner}_{repo}", fetch=fetch, clock=w.clock), fetch, w.gh, owner, repo), gate_repos)
-        slot = pool.submit(slots, w) if view != "stale" else None
         prs = {}
         for repo, (items, why) in zip(prefixes, listed, strict=True):
             prs[repo] = items
@@ -512,8 +497,6 @@ def collect(w: probes.World, view: str = "table", check: bool = False) -> Status
         read = list(gates)
         unknown += [row.pop("unknown") for row in read if row["unknown"]]
         gate_rows = [StatusGate(**{k: v for k, v in row.items() if k != "unknown"}) for row in read] + [StatusGate(repo=repo, note=note) for repo, note in notes.items()]
-        usage, why = slot.result() if slot else (None, "")
-        unknown += [why] if why else []
     try:
         path = s.get("go_pr_actions_file")
         actions = legacy.pr_actions(Path(str(path)).expanduser() if path else None)
@@ -522,12 +505,12 @@ def collect(w: probes.World, view: str = "table", check: bool = False) -> Status
         unknown.append(f"the action table is unreadable: {exc}")
     now = datetime.fromtimestamp(w.now(), UTC)
     rows = table.rows(prs, actions, now, prefixes, ignored)
-    return Status(gate=gate_rows, slots=usage, prs=[StatusPr(**r) for r in rows], stale=[StatusPr(**r) for r in table.stale(rows, now)],
+    return Status(gate=gate_rows, prs=[StatusPr(**r) for r in rows], stale=[StatusPr(**r) for r in table.stale(rows, now)],
                   no_owner=[r["pr"] for r in rows if r["owner"] == "NO OWNER"], unknown=unknown, view=view, check=check, now=w.now(), this_host=driver.this_host(),
                   rate_limit=runners.rate_limit(w.gh), rc=rc_line(Path(w.state_dir)) if view != "stale" else "",
                   releases=measure.headline(Path(w.state_dir)) if view != "stale" else "",
                   first_try=first_try_line(Path(w.state_dir)) if view != "stale" else "",
-                  tracker=tracker_sync() if view != "stale" else [])
+                  tracker=tracker_sync() if view != "stale" else [], bugs=open_bugs() if view != "stale" else "")
 
 
 @native("status", writes=True, writes_if="write", replaces=("hz-status",), help=H(
@@ -538,8 +521,7 @@ def collect(w: probes.World, view: str = "table", check: bool = False) -> Status
     "sm status            (markdown: sm status --md; all repositories: sm status --prs; the 2-hourly owner update: sm status --owner; every hour: sm status --write --live)",
     "sm why NUMBER for one pull request under Needs work.",
     "The first lines are the required checks and quality gate: Sonar ratings, coverage, what main requires. `<<< NOT A`, `RED`, `BYPASS` or\n"
-    "`NO RULESET` is what to act on. Then `Focused slots`: bytes used per registry variable and about how many heads\n"
-    "still fit. Then the pull requests, grouped Ready, Needs work, Pending, Held and Draft. A failing `review` check and a\n"
+    "`NO RULESET` is what to act on. Then the pull requests, grouped Ready, Needs work, Pending, Held and Draft. A failing `review` check and a\n"
     "diagnostic `Focused ...` run never put a pull request under Needs work; the checks merge-gate and coverage-floor\n"
     "do only once main requires them. A pull request without a row in the action table prints NO OWNER.\n"
     "--write takes over the hourly update, the handoff and the checkpoint upkeep (the old `doc hour`, `doc handoff`): the\n"

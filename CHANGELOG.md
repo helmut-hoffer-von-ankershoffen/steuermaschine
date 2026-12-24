@@ -42,7 +42,7 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
   `sm review verdict` name what was taken over and since when; `sm check --fresh` runs everything. On a Mac loaded by our own work
   each such check had begun from the start again, ten minutes each time.
 - A push no longer repeats its check when another version of sm went live in between: what counts is the commit, its base, uv and
-  the way the record is written, not the release. And a switch of the live sm waits for a check of `sm ship`, at most 10 minutes.
+  the way the record is written, not the release.
 - No test can end a process that it did not start. On macOS every test run locks itself in before it imports anything, and the kernel
   refuses each signal to a process outside; a run that cannot lock itself stops. A faulty test had ended the whole desktop of an
   account.
@@ -241,6 +241,26 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
 - `sm status --runners`: each host's history point carries the host's CPU busy % (`cpu_busy`, `cpu_from`) and the
   shares of memory pressure warn and critical; `hosts[].usage` sums up the 24 h (slots, CPU busy mean and p95,
   pressure shares), and the text prints it under each host. Samples without CPU idle fall back to load per core.
+
+### Changed
+
+- A new version of sm goes live as soon as its canary time is over. Until now the switch waited for a moment in which no command wrote,
+  and `sm check`, `sm ship` and the follower of a candidate left none for hours. A running command ends normally in the version it began
+  with; `sm ship` no longer stops with exit 75 because of a switch. Only a version that moves state files to other names still waits for
+  the commands that write, and says which files.
+- One word for the tracker: `work`. Everything `sm beads` and `sm work tasks` did is under `sm work` (`sm work add`, `sm work list`,
+  `sm work lint`). The old names are gone; `sm` answers them with `sm work`.
+- `sm next` prints about ten lines on a healthy day. It leaves out what nobody can act on: a release older than the newest final, a focus
+  entry whose worktree is gone, the count of builders, runs that GitHub never starts. It names the open candidate and the first ready work.
+- Bare `sm` and `sm status` say how many bugs are open and name those of priority 0 and 1. `sm work list bugs` lists them, and
+  `features`, `epics` and the other kinds do too. An unknown word is refused.
+- The labels `from-hz`, `wish` and `next` and the key `next_at` belong to the bead schema. What the owner wants next goes before everything
+  else of its priority. What the owner sent is never called stale and never closed by a sweep.
+- A command that waits holds no lock. `sm release rc-follow`, `sm release ios` and `sm self runners apply` kept a new sm from going live
+  for as long as they waited. `sm work backfill --apply` plans without the tracker's lock and reads again only the beads it changes.
+- `sm status --runners` calls a runner slot busy whichever repository its job is from, and names the job.
+- An alarm goes to `alarm_notify`, else to a notification on this Mac. The setting `release_train_notify` is read and
+  ignored; `sm self config` says so.
 
 ### Fixed
 

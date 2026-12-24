@@ -316,11 +316,11 @@ def bead_of(rt: Any, row: dict[str, Any], count: int) -> str:
     where = row.get("where") or "the full suite"
     seen = f"failed in {where}, passed when it ran again: load {row['load']:.0f}, {row['seconds']:.1f} s, tree {row['tree'][:12]}; {row['message'] or 'no message'}"[:600]
     try:
-        if known and "CLOSED" not in str(_call("beads tasks show", bead=known).text).partition("\n")[0].upper():
-            _call("beads tasks note", bead=known, text=f"seen {count} times in {ledger.DAYS} days; {seen}")
+        if known and "CLOSED" not in str(_call("work show", bead=known).text).partition("\n")[0].upper():
+            _call("work note", bead=known, text=f"seen {count} times in {ledger.DAYS} days; {seen}")
             return known
         title = f"Flaky test {test.removeprefix('tests/')}"  # no `word:` prefix: the tracker refuses one
-        added = _call("beads tasks add", title=title if len(title) <= 110 else f"{title[:98]}~{abs(hash_of(test)):x}"[:110], kind="bug", priority="2", size="s", repo="core",
+        added = _call("work add", title=title if len(title) <= 110 else f"{title[:98]}~{abs(hash_of(test)):x}"[:110], kind="bug", priority="2", size="s", repo="core",
                       area="ci", tag="flaky", sev="minor", by="script", via="ci", source=test,
                       description=f"{test} {seen}", repro=[f"run the full unit and integration suite at a load of {row['load']:.0f}"],
                       expected="The test passes at any load", actual=row["message"] or "it failed once and passed alone")

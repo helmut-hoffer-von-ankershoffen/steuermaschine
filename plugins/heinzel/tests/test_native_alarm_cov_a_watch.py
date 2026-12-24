@@ -46,8 +46,6 @@ def markers(monkeypatch):
     monkeypatch.setattr(rules, "stall_alarm", lambda key, state, rollup, required, since, now, block: rules.alarm("WARN", f"stall:{key}", f"{state} {[c['name'] for c in rollup]} {since} {block}"))
     monkeypatch.setattr(rules, "main_red_alarm", lambda run, jobs: rules.alarm("ALERT", "main-red", f"red {run['databaseId']} {jobs}"))
     monkeypatch.setattr(rules, "candidate_alarms", lambda runs, jobs_of, now, dropped: [])
-    monkeypatch.setattr(rules, "admission_alarms", lambda runs, covered, now, waiting: [])
-    monkeypatch.setattr(rules, "slot_alarm", lambda sizes: rules.alarm("WARN", "registry-slots", json.dumps(sizes, sort_keys=True)))
     monkeypatch.setattr(rules, "release_alarm", lambda data, changed, active, now: rules.alarm("INFO", "release", f"{data} {active}"))
 
 
@@ -55,7 +53,7 @@ QUIET = {
     "api repos/o/r/releases/latest": {"tag_name": "v0.9.40"},  # no accepted marker: nothing to expect on TestFlight
     "run list -R o/r --workflow": [],
     "run list -R o/r -L 100": [],
-    "api repos/o/r/actions/variables": {"variables": [{"name": "FOCUSED_CI_PLANS", "value": "xx"}]},
+    "api repos/o/r/actions/variables/CHANNEL_FILE": {"value": "off"},
 }
 
 
@@ -63,9 +61,8 @@ def keys(found):
     return {a["key"]: a for a in found}
 
 
-def test_a_quiet_world_yields_only_the_slot_line(tmp_path):
-    found = watch.collect(world(tmp_path, dict(QUIET)), NOW)
-    assert list(keys(found)) == ["registry-slots"] and keys(found)["registry-slots"]["text"] == '{"FOCUSED_CI_PLANS": 2}'
+def test_a_quiet_world_yields_nothing(tmp_path):
+    assert watch.collect(world(tmp_path, dict(QUIET)), NOW) == []
 
 
 def test_queue_stalls_read_each_queued_pr(tmp_path):
@@ -149,10 +146,10 @@ def test_an_unreadable_scheduled_read_blinds_the_main_check(tmp_path):
 def test_recent_runs_unreadable_blinds_candidate_and_admission(tmp_path, monkeypatch):
     bad = {**QUIET, "run list -R o/r -L 100": "boom"}
     found = keys(watch.collect(world(tmp_path, bad), NOW))
-    assert "blind:candidate" in found and "blind:admission" in found
+    assert "blind:candidate" in found
 
 
-def test_candidate_dropped_branch_and_admission_waiting_and_covered(tmp_path, monkeypatch):
+def test_a_candidate_counts_as_dropped_only_when_its_branch_and_pulls_are_gone(tmp_path, monkeypatch):
     seen = {}
 
     def candidate(runs, jobs_of, now, dropped):
@@ -160,20 +157,12 @@ def test_candidate_dropped_branch_and_admission_waiting_and_covered(tmp_path, mo
         seen["jobs"] = jobs_of(8)
         return [rules.alarm("INFO", "cand", "c")]
 
-    def admission(runs, covered, now, waiting):
-        seen["covered"], seen["waiting"] = covered, waiting
-        return [rules.alarm("INFO", "adm", "a")]
-
     monkeypatch.setattr(rules, "candidate_alarms", candidate)
-    monkeypatch.setattr(rules, "admission_alarms", admission)
-    (tmp_path / "focused-admission-receipts").mkdir()
-    (tmp_path / "focused-admission-receipts" / f"head-{'a' * 40}-1.json").write_text("{}")
     answers = {**QUIET, "pr list -R o/r --head release/v1": [{"number": 1, "state": "MERGED"}, {"number": 2, "state": "CLOSED"}],
                "api repos/o/r/actions/runs/8/jobs": {"jobs": [{"name": "n", "conclusion": None, "status": "queued"}]},
                "__ref": SimpleNamespace(rc=1, out="gh: HTTP 404", err="")}
-    ps = [(7, "00:05", "/usr/bin/python3 -I tool prepare /abs/packet.json")]
-    keys(watch.collect(world(tmp_path, answers, ps=ps), NOW))
-    assert seen["dropped"] == [True] and seen["jobs"] == [{"name": "n", "conclusion": None, "status": "queued"}] and seen["covered"] == {"a" * 40}
+    keys(watch.collect(world(tmp_path, answers), NOW))
+    assert seen["dropped"] == [True] and seen["jobs"] == [{"name": "n", "conclusion": None, "status": "queued"}]
     # branch still there, an unreadable answer, open pulls and no pulls are never "dropped"
     for ref in (SimpleNamespace(rc=0, out="", err=""), SimpleNamespace(rc=1, out="gh: HTTP 500", err="")):
         answers["__ref"] = ref
@@ -185,23 +174,6 @@ def test_candidate_dropped_branch_and_admission_waiting_and_covered(tmp_path, mo
         keys(watch.collect(world(tmp_path, answers), NOW))
         assert seen["dropped"] == [False]
 
-
-def test_waiting_ignores_unreadable_process_list_and_missing_receipts(tmp_path, monkeypatch):
-    seen = []
-    monkeypatch.setattr(rules, "admission_alarms", lambda runs, covered, now, waiting: seen.append((covered, waiting)) or [])
-    watch.collect(world(tmp_path, dict(QUIET), ps=RuntimeError("ps failed")), NOW)
-    assert seen == [(set(), False)]
-    watch.collect(world(tmp_path, dict(QUIET), ps=[(1, "01:00", "/sbin/launchd")]), NOW)
-    assert seen[-1] == (set(), False)
-
-
-def test_slots_unreadable_and_slot_sizes(tmp_path):
-    found = keys(watch.collect(world(tmp_path, {**QUIET, "api repos/o/r/actions/variables": "boom"}), NOW))
-    assert found["blind:registry-slots"]["text"].endswith("registry variables unreadable")
-    w = world(tmp_path, {"api repos/o/r/actions/variables": {"variables": [{"name": "FOCUSED_CI_PLANS_V2_0", "value": "é"}, {"name": "OTHER", "value": "x"}, {"name": "FOCUSED_CI_PLANS_V2_1"}]}})
-    assert watch.slot_sizes(w) == {"FOCUSED_CI_PLANS_V2_0": 2, "FOCUSED_CI_PLANS_V2_1": 0}
-    assert watch.slot_sizes(world(tmp_path, {"api repos/o/r/actions/variables": {"variables": "x"}})) is None
-    assert watch.slot_sizes(world(tmp_path, {"api repos/o/r/actions/variables": None, })) is None
 
 
 def test_release_receipt_variants(tmp_path):

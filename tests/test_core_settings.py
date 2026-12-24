@@ -58,7 +58,7 @@ def test_native_modules_read_no_environment_beyond_the_known_list():
 PLUGIN = NATIVE.parent
 # The plugin files that may touch os.environ, each a program of its own or a pinned copy:
 STANDALONE = {
-    "main_checkpoint_reader.py",  # run as `python -I FILE`: clears the git variables of its own process (a write)
+    "full_pr_reader.py",  # run as `python -I FILE`: clears the git variables of its own process (a write)
     "collect_cases.py",  # run as `python -I FILE` without the package: hands its environment on to git and pytest
 }
 
@@ -201,3 +201,55 @@ def test_a_child_environment_drops_and_overrides_names(monkeypatch):
     env = config.child_environment(drop=("GIT_DIR",))
     assert "GIT_DIR" not in env and env["GIT_WORK_TREE"] == "y"
     assert config.search_path() == "/bin" and config.path_with("/first") == "/first" + __import__("os").pathsep + "/bin"
+
+
+def test_a_setting_an_older_sm_had_is_read_and_ignored(tmp_path):
+    from typing import ClassVar
+
+    import pytest
+    from pydantic import BaseModel, ConfigDict
+
+    from steuermaschine import API_VERSION
+    from steuermaschine.hookspecs import hookimpl
+    from steuermaschine.plugins import PluginError, Settings, stack_of
+
+    class Current(BaseModel):
+        model_config = ConfigDict(extra="forbid")
+        RETIRED: ClassVar[dict[str, str]] = {"push": "notify", "window": ""}
+        notify: str = "x"
+
+    class Plugin:
+        name = "aged"
+
+        @hookimpl
+        def sm_api_version(self):
+            return API_VERSION
+
+        @hookimpl
+        def sm_settings(self):
+            return Current
+
+    given = {"push": "/usr/bin/true", "window": 3}
+    settings, sources = stack_of(Plugin()).validate({"aged": given}, tmp_path, [("config.toml", {"aged": given})])
+    assert isinstance(settings, Settings) and settings.of("aged") == {"notify": "x"}  # no value reaches a command
+    assert sources["aged.push"] == "retired: read and ignored, use notify (config.toml)"
+    assert sources["aged.window"] == "retired: read and ignored (config.toml)"
+    with pytest.raises(PluginError, match="unknown setting \\[aged\\] pish"):  # a mistyped name still stops
+        stack_of(Plugin()).validate({"aged": {"pish": "x"}}, tmp_path)
+
+
+def test_the_heinzel_plugin_loads_with_the_settings_it_no_longer_has(tmp_path):
+    from steuermaschine.app import Runtime
+    from steuermaschine.config import Project
+    from steuermaschine.plugins import stack_of
+    from steuermaschine.testing import fake_providers, invoke
+    from steuermaschine_heinzel.plugin import HeinzelSettings, plugin
+
+    assert "release_train_notify" in HeinzelSettings.RETIRED and not set(HeinzelSettings.RETIRED) & set(HeinzelSettings.model_fields)
+    assert {today for today in HeinzelSettings.RETIRED.values() if today} <= set(HeinzelSettings.model_fields)
+    stack = stack_of(plugin)
+    given = dict.fromkeys(HeinzelSettings.RETIRED, "/usr/bin/true")
+    settings, sources = stack.validate({"heinzel": given}, tmp_path, [("config.toml", {"heinzel": given})])
+    rt = Runtime(Project(name="t", plugin="heinzel", root=tmp_path, plugins=["heinzel"]), stack, settings, sources, _providers=fake_providers())
+    out = invoke(rt, ["self", "config"])
+    assert out.exit_code == 0 and "heinzel.release_train_notify = None   [retired: read and ignored, use alarm_notify (config.toml)]" in out.stdout

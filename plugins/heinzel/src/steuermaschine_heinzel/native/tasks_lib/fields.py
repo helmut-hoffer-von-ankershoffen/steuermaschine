@@ -16,8 +16,11 @@ import socket
 import sys
 import time
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+
+from pydantic import Field
 
 from steuermaschine import USAGE
 from steuermaschine.engine import Refuse
@@ -232,7 +235,7 @@ def add(s: Schema, new: schema.NewBead, *, assignee: str = "", parent: str = "",
     if deps:
         args += ["--deps", ",".join(deps)]
     if parent:
-        args += ["--parent", t.bid(parent)]
+        args += ["--parent", t.bid(parent), "--no-inherit-labels"]  # bd would add the epic's kind and size to the child's own
     if assignee:
         args += ["--assignee", assignee]
     if dry_run:
@@ -334,6 +337,8 @@ def plan_set(s: Schema, row: dict[str, Any], e: Edits, *, allow_late: bool = Fal
             raise Refuse(f"{key}={value} is not a version (0.9.58, 0.9.58+37, main@sha7)", "sm work schema", code=USAGE)
         if key in ("by", "via") and value not in v.meta(key):
             raise Refuse(f"{key} is one of {', '.join(v.meta(key))}", "sm work schema", code=USAGE)
+        if key == "next_at" and value and not schema.MOMENT.fullmatch(value):
+            raise Refuse(f"next_at={value} is not a time with its zone (2026-12-24T15:40:00Z)", "sm work schema", code=USAGE)
         if key == "worktree" and value and not schema.WHERE.fullmatch(value):
             raise Refuse(f"worktree={value} is not <host>:<absolute path>", f"sm work set ID worktree={where('.')}", code=USAGE)
         if key == "priority":
@@ -358,6 +363,10 @@ def plan_set(s: Schema, row: dict[str, Any], e: Edits, *, allow_late: bool = Fal
         else:
             unset.append(key)
         changes.append(f"{key}={value}")
+    if schema.NEXT in patch.add and not (patch.meta.get("next_at") or meta.get("next_at")):
+        patch.meta["next_at"] = datetime.fromtimestamp(t.clock.now(), UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    if schema.NEXT in patch.remove and meta.get("next_at") and "next_at" not in e.keys:
+        unset.append("next_at")
     if patch.meta.get("found_in"):
         patch.meta["named_in"] = patch.meta["found_in"]
     if "worktree" in patch.meta:
@@ -383,7 +392,7 @@ def _phase(s: Schema, row: dict[str, Any], to: str, patch: repair.Patch, verdict
     now = schema.phase_of(row) or ""
     back = bool(now) and now in ORDER and ORDER.index(to) < ORDER.index(now)
     if to in ("building", "review", "shipped") and not allow_late and not back:
-        raise Refuse(f"phase {to} is written by the command that does it (brief or claim, pr, pr merged)", "sm work tasks claim | sm work tasks pr", code=USAGE)
+        raise Refuse(f"phase {to} is written by the command that does it (brief or claim, pr, pr merged)", "sm work claim | sm work pr", code=USAGE)
     if to == "clarified" and not back and not allow_late:
         raise Refuse("phase clarified comes with a Triage verdict", "sm work triage ID valid --evidence E", code=USAGE)
     if to == "ready":
@@ -578,6 +587,7 @@ class LintReport(Model):
     summary: bool = False
     unchanged: bool = False
     fixed: list[str] = []
+    created: dict[str, str] = Field(default={}, exclude=True)  # bead -> when: an alarm names the oldest
 
     @property
     def exit_code(self) -> int:
@@ -626,12 +636,15 @@ def lint(s: Schema, ids: list[str], rules: list[str], since: str = "", summary: 
         chosen = [r for r in rows if any(r.get("id") == c.get("id") for c in chosen)]
     ctx = s.context(rows)
     found = [f for row in chosen for f in schema.lint(row, s.v, ctx) if (not rules or f.rule in rules) and (warnings or f.level == "error")]
+    if warnings and (not rules or "labels" in rules) and (line := schema.gap_line(chosen, s.v, s.t.prefix)):
+        found.append(line)
     counts: dict[str, int] = {}
     per: dict[str, int] = {}
     for f in found:
         counts[f.rule] = counts.get(f.rule, 0) + 1
         per[f.bead] = per.get(f.bead, 0) + (f.level == "error")
-    report = LintReport(findings=found, beads=len(chosen), counts=counts, worst=[b for b, _ in sorted(per.items(), key=lambda x: -x[1])[:10]], summary=summary, fixed=fixed)
+    report = LintReport(findings=found, beads=len(chosen), counts=counts, worst=[b for b, _ in sorted(per.items(), key=lambda x: -x[1])[:10]], summary=summary, fixed=fixed,
+                        created={str(row.get("id", "")).removeprefix(s.t.prefix): str(row.get("created_at") or "") for row in chosen})
     if summary:
         store = s.rt.providers.store
         seen = store.load(SUMMARY, "counts") or {}
@@ -679,27 +692,40 @@ def counted(patch: repair.Patch) -> list[str]:
 
 
 def backfill(s: Schema, apply: bool = False, ids: list[str] | None = None) -> Backfill:
+    """What a script can know, on the beads that lack it. The plan needs no lock; only the beads it names are read again and
+    written, under the tracker's lock."""
     rows = [r for r in s.rows() if r.get("status") != "closed" and (not ids or r.get("id") in {s.t.bid(i) for i in ids})]
-    comments = exported(s)
-    releases = s.releases()
+    comments, releases = exported(s), s.releases()
+
+    def patch_of(row: dict[str, Any]) -> repair.Patch:
+        return due_iso(repair.backfill(row, s.v, releases, comments.get(str(row["id"])), s.t.prefix))
+
+    found = [(str(row["id"]), patch) for row in rows if not (patch := patch_of(row)).empty()]
+    if apply and found:
+        planned, found = found, []
+        with s.t.writing():
+            back_up(s)
+            for full, _ in planned:
+                row = s.t.exact_record(full)  # checkers write with plain bd meanwhile: the bead as it is now
+                if not (patch := patch_of(row)).empty():
+                    s.bd(*patch.args(row)[1:])
+                    found.append((full, patch))
     counts: dict[str, int] = {}
-    changed, samples = 0, list[str]()
-    if apply and rows:
-        s.t.run("bd", "backup", "sync")
-    for row in rows:
-        if apply:
-            row = s.fresh(str(row["id"]))  # checkers write with plain bd meanwhile: plan on the bead as it is now
-        patch = due_iso(repair.backfill(row, s.v, releases, comments.get(str(row["id"])), s.t.prefix))
-        if patch.empty():
-            continue
-        changed += 1
+    for _, patch in found:
         for name in counted(patch):
             counts[name] = counts.get(name, 0) + 1
-        if len(samples) < 5:
-            samples.append(f"  e.g. {suffix(str(row['id']), s.t.prefix)}: {' '.join(counted(patch))[:160]}")
-        if apply:
-            s.bd(*patch.args(row)[1:])
-    return Backfill(applied=apply, beads=len(rows), changed=changed, counts=counts, samples=samples)
+    samples = [f"  e.g. {suffix(full, s.t.prefix)}: {' '.join(counted(patch))[:160]}" for full, patch in found[:5]]
+    return Backfill(applied=apply, beads=len(rows), changed=len(found), counts=counts, samples=samples)
+
+
+def back_up(s: Schema) -> None:
+    """`bd backup sync` before many beads are written. A tracker without a backup folder refuses with the command that sets one."""
+    try:
+        s.t.run("bd", "backup", "sync")
+    except Refuse as refusal:
+        if "backup destination" not in str(refusal):
+            raise
+        raise Refuse("the tracker has no backup folder yet, and this writes many beads: nothing was written", "bd backup init FOLDER   (in the tracker's directory)") from None
 
 
 # -- stats

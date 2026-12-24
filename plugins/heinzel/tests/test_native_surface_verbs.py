@@ -350,10 +350,10 @@ def test_go_reads_the_queue_from_the_journals(tmp_path):
     j = Journals(tmp_path / "journals")
     j.append("pr", "801", "queue", {"key": "801", "status": "queued", "added": 5}, 1.0)
     j.append("branch", "main", "queue", {"keys": ["801"], "blocked": ""}, 1.0)
-    w = SimpleNamespace(journals=j, state_dir=tmp_path / "nothing", now=lambda: 10.0, settings={}, gh_json=lambda *a, **k: [], repo="o/r")
+    w = SimpleNamespace(journals=j, state_dir=tmp_path / "nothing", now=lambda: 10.0, settings={}, gh_json=lambda *a, **k: [], repo="o/r", requests=[])
     assert isinstance(journal_view.source(w), journal_view.View)
     assert probes.probe_alarms(w) == {} and probes.probe_receipts(w) == [] and probes.probe_holds(w)["files"] == []
-    assert probes.probe_release(w) == {"active": None, "latest_accepted": None, "dropped": []}
+    assert probes.probe_release(w) == {"active": None, "latest_accepted": None, "dropped": [], "build": {}}
 
 
 def test_the_plugin_brings_its_state_into_the_journals_at_migrate_state(tmp_path):

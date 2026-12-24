@@ -21,8 +21,9 @@ from steuermaschine.engine import Refuse, Wait
 from ..coord_lib.base import tracker_dir
 
 SOURCE = "beadlint"
-KEY = "lint:beads"
-NAMED = 5  # this many beads are named in the alarm
+KEY = "lint"  # and the rule: lint:unclear
+NAMED = 3  # this many beads are named in an alarm, the oldest ones
+WHAT = {"unclear": "an idea nobody clarified for 7 days"}  # a rule whose name does not say what is wrong
 SEEN = "beadlint-seen"  # {"touched": the export's digest or bd's last-touched mark at the last lint, "since": DATE}
 REPAIR_SECONDS = 10.0  # for each answer of the tracker while the tick repairs a bead
 SINCE = "2026-11-29"  # the day the schema started; beads before it were swept by hand
@@ -43,16 +44,22 @@ def content(s: Any) -> str | None:
     return found.digest if found and found.digest else touched(s.rt.settings)
 
 
-def build(findings: list[Any]) -> list[dict[str, Any]]:
-    """One WARN for all failing beads: how many, the first few and the command that lists each with its fix. One line per
+def build(findings: list[Any], created: dict[str, str]) -> list[dict[str, Any]]:
+    """One WARN per kind of finding: how many beads, the oldest three and the command that lists each with its fix. One line per
     bead buried what does need someone now (110 of 135 alarms, 24 Dec 2026)."""
     from .rules import alarm
 
-    beads = sorted({f.bead for f in findings if f.level == "error"})
-    if not beads:
-        return []
-    named = ", ".join(beads[:NAMED]) + (f" and {len(beads) - NAMED} more" if len(beads) > NAMED else "")
-    return [alarm("WARN", KEY, f"{len(beads)} bead{'s' * (len(beads) > 1)} without a field the tracker needs: {named}; sm work lint names each fix")]
+    kinds: dict[str, set[str]] = {}
+    for f in findings:
+        if f.level == "error":
+            kinds.setdefault(f.rule, set()).add(f.bead)
+    out = []
+    for rule, beads in sorted(kinds.items()):
+        oldest = sorted(beads, key=lambda bead: (created.get(bead, ""), bead))[:NAMED]
+        named = ", ".join(oldest) + (f" and {len(beads) - NAMED} more" if len(beads) > NAMED else "")
+        what = WHAT.get(rule, f"the rule {rule} fails")
+        out.append(alarm("WARN", f"{KEY}:{rule}", f"{len(beads)} bead{'s' * (len(beads) > 1)}: {what}: {named}; sm work lint --rule {rule} names each fix"))
+    return out
 
 
 def record(rt: Any, now: float, since: str = SINCE, force: bool = False) -> dict[str, Any] | None:
@@ -76,7 +83,7 @@ def record(rt: Any, now: float, since: str = SINCE, force: bool = False) -> dict
         report = fields.lint(s, [], [], since=since, warnings=False)
         later = {fields.suffix(str(row["id"]), s.t.prefix) for row in s.rows() if fields.repairs(s, row)}
         report.findings = [f for f in report.findings if f.bead not in later]  # nobody is called for what the next tick repairs
-    alarms = build(report.findings)
+    alarms = build(report.findings, report.created)
     stall.process(alarms, SOURCE, now, complete=True)
     with store.lock(f"alarms.{SEEN}"):
         store.save("alarms", SEEN, {"touched": None if waiting else content(s), "since": since, "at": now})  # after the repairs: they change it

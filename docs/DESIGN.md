@@ -502,6 +502,9 @@ The live `sm` was broken twice on its first night because development and use sh
   directory without a project file and from another repository's worktree; the commands builders need; core alone
   only on purpose; a broken plugin must fail loudly), comparison of read-only commands with the running version
   (differences need `--accept-diff`), refusal while an admission or release step runs, then an atomic switch.
+- A switch waits for no other command: every release has its own directory, which stays, and a running command ends in the
+  release it began with. Only when the two releases read the state under different names (`sm_state_moves`, or run states
+  in files instead of journals) does it wait for the commands that write, and it says what moves.
 - After the smoke list, the verdict: one independent verdict on the candidate commit, diffed from the live
   release (section 8).
 - `bin/rollback` switches back. Development runs as `bin/sm-dev`.

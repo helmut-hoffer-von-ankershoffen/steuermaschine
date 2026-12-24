@@ -74,6 +74,20 @@ def taken(tmp_path, rows, at=NOW, commands=None) -> sync.TrackerSync:
     return found
 
 
+def test_bare_sm_and_status_say_how_many_bugs_are_open(tmp_path):
+    rows = [good(priority=0), good(id=P + "two", priority=1), good(id=P + "six"), good(id=P + "end", priority=0, status="closed")]
+    line, c = "BUGS     3 open; P0 abc; P1 two; sm work list bugs", Bd(rows)
+    rt = app_runtime(tmp_path, c)
+    assert "BUGS" not in invoke(rt, []).stdout  # no export yet: bare `sm` asks nobody
+    taken(tmp_path, rows)
+    assert line in invoke(rt, []).stdout.splitlines()[:2] and not c.calls
+    with using(native_runtime(tmp_path, c)):
+        assert status.open_bugs() == line
+    with using(native_runtime(tmp_path, FakeCommands().on(["bd"], Result(1, "", "held")), coord_tracker_dir=str(tmp_path / "other"))):
+        assert status.open_bugs() == ""
+    assert status.Status(tracker=["TRACKER  x"], bugs=line).render()[:3] == ["TRACKER  x", line, ""]
+
+
 # ----------------------------------------------------------------------------- a held tracker
 STAND_IN = """#!{python}
 import fcntl, json, sys
@@ -132,7 +146,7 @@ def test_while_another_program_holds_the_tracker_every_reader_and_both_alarms_an
         "list": (lambda: command("list", "all"), "ask"), "ready": (lambda: command("list", "ready"), "ask"), "show": (lambda: command("show", "bro"), "[P2 open]"),
         "stats": (lambda: command("stats"), "3"), "lint": (lambda: invoke(rt, ["work", "lint"]).stdout, "bro"),
         "status": (lambda: str(status.tracker_rows()), P + "bro"), "status, sync": (lambda: str(status.tracker_sync()), ""),
-        "ask alarm": (lambda: str(asks.record(inside, ["owner-ask"], NOW)), "1 open owner-ask"), "lint alarm": (lambda: str(lint()), "2 beads without a field the tracker needs: ask, bro")}
+        "ask alarm": (lambda: str(asks.record(inside, ["owner-ask"], NOW)), "1 open owner-ask"), "lint alarm": (lambda: str(lint()), "2 beads: the rule labels fails: ask, bro")}
     with using(inside):
         for name, (read, says) in readers.items():
             began = time.monotonic()
@@ -276,7 +290,7 @@ def test_the_lint_alarm_is_recorded_while_a_sync_runs_and_the_repair_waits_for_t
     rt.providers.store.held.add(sync.LOCK_NAME)
     with using(rt):
         found = beadlint.record(rt, NOW)
-        assert found and [a["text"].partition(";")[0] for a in found["alarms"]] == ["1 bead without a field the tracker needs: bro"]
+        assert found and [a["text"].partition(";")[0] for a in found["alarms"]] == ["1 bead: the rule labels fails: bro"]
         assert "another sm command" in found["waiting"] and commands.verbs() == []
         rt.providers.store.held.clear()
         found = beadlint.record(rt, NOW + 60)

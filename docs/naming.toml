@@ -178,12 +178,6 @@ term = "build"
 reason = "`--snapshot-acceptance`: the public copy pinned at the tag that acceptance reads, not a build"
 until = "keep"
 
-[[allow]]
-path = "status"
-term = "VM slot"
-reason = "`Focused slots` is an output heading agents read (registry variable bytes, not VMs)"
-until = "keep"
-
 # ----------------------------------------------------------------------------- allow: the ratchet (delete with the batch)
 [[allow]]
 path = ""

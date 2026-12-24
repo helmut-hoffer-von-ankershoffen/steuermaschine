@@ -35,7 +35,7 @@ from . import WAITING
 from .engine import Refuse, Wait
 from .helpdoc import H
 from .protocols import Providers
-from .surface import Default, Renamed, Surface, Verb  # the visible surface, declared next to Group and Alias
+from .surface import Default, Renamed, Surface, Verb  # the visible surface, declared next to Group
 
 F = TypeVar("F", bound=Callable[..., Any])
 
@@ -167,17 +167,6 @@ class Group:
     help: str
 
 
-@dataclass(frozen=True)
-class Alias:
-    """A second name for a command group: `Alias("work", "beads")` mounts the group `beads` as `work` as well. The
-    commands are the same objects, so the writers' lock and the help are the original's.
-    `Alias("work focus", "focus")` mounts a group below an alias that was declared before it."""
-
-    path: str
-    target: str
-    help: str = ""
-
-
 def native(path: str, *, help: str, writes: bool = False, tick: bool = False, replaces: tuple[str, ...] = (), writes_if: str = "") -> Callable[[F], F]:
     def mark(fn: F) -> F:
         setattr(fn, "__sm_native__", NativeCommand(" ".join(path.split()), fn, help, writes, tick, writes_if, tuple(replaces)))  # noqa: B010
@@ -187,11 +176,11 @@ def native(path: str, *, help: str, writes: bool = False, tick: bool = False, re
 
 
 def collect(*modules: Any) -> list[Any]:
-    """Every `@native` function and every `Group`, `Alias` and surface object (or list of renames) in the given modules."""
+    """Every `@native` function and every `Group` and surface object (or list of renames) in the given modules."""
     out = []
     for module in modules:
         for value in vars(module).values():
-            if isinstance(value, Group | Alias | Surface | Verb | Renamed | Default):
+            if isinstance(value, Group | Surface | Verb | Renamed | Default):
                 out.append(value)
             elif isinstance(value, list) and value and all(isinstance(v, Renamed | Verb) for v in value):
                 out += value
@@ -311,29 +300,6 @@ def build(commands: list[Any], rt: Any, emit: Callable[..., Any], fail: Callable
     return app
 
 
-def mount_aliases(root: Any, commands: list[Any]) -> None:
-    """Mount every `Alias` in `commands` on the Click group `root`, in the order given. A target that is missing is skipped."""
-    import copy
-
-    for alias in (c for c in commands if isinstance(c, Alias)):
-        target = root.commands.get(alias.target)
-        if target is None or not hasattr(target, "commands"):
-            continue
-        *parents, name = alias.path.split()
-        parent = root
-        for word in parents:
-            parent = parent.commands.get(word)
-            if parent is None or not hasattr(parent, "commands"):
-                break
-        else:
-            twin = copy.copy(target)
-            twin.name, twin.commands = name, dict(target.commands)
-            if alias.help:
-                twin.help = alias.help
-                twin.short_help = alias.help.replace("\b", "").strip().splitlines()[0]
-            parent.commands[name] = twin
-
-
 def _group_command(run: Callable[..., Any]) -> Callable[..., Any]:
     """The callback of a group that is also a command: it runs the command only when no subcommand was named."""
 
@@ -350,8 +316,11 @@ def _group_command(run: Callable[..., Any]) -> Callable[..., Any]:
 WRITERS_LOCK = "writers.lock"  # in the project's state directory
 _WRITERS_HELD: contextvars.ContextVar[tuple[Any, ...]] = contextvars.ContextVar("steuermaschine_writers_lock", default=())
 """The open lock files this run holds, outermost first; None in the place of one that `writers_done` gave back."""
-_WRITERS_RUN: contextvars.ContextVar[tuple[Any, str] | None] = contextvars.ContextVar("steuermaschine_writers_run", default=None)
-"""The providers of this write run, and the release that was live when its process started."""
+_WRITERS_FILE: contextvars.ContextVar[Path | None] = contextvars.ContextVar("steuermaschine_writers_file", default=None)
+"""The writers' lock of the write command that runs, also while it gave the lock back; None outside one."""
+_WRITERS_RUN: contextvars.ContextVar[tuple[Any, str, Path | None, float] | None] = contextvars.ContextVar("steuermaschine_writers_run", default=None)
+"""The providers of this write run, the release that was live when its process started, the log of the state moves, and when it began."""
+STATE_LOG = "state-migrations.log"  # in the project's state directory: one line per state file that a switch moved
 
 
 @contextlib.contextmanager
@@ -369,10 +338,11 @@ def writers_lock(rt: Any, cmd: Any, exclusive: bool = False) -> Iterator[None]:
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a") as handle:
         fcntl.flock(handle, fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH)
-        token = _WRITERS_HELD.set((*_WRITERS_HELD.get(), handle))
+        token, file = _WRITERS_HELD.set((*_WRITERS_HELD.get(), handle)), _WRITERS_FILE.set(None if exclusive else path)
         try:
             yield
         finally:
+            _WRITERS_FILE.reset(file)
             _WRITERS_HELD.reset(token)
 
 
@@ -394,9 +364,10 @@ def writers_done() -> bool:
 @contextlib.contextmanager
 def writers_paused() -> Iterator[None]:
     """Give the writers' lock back for a long part of a write command that writes no state (tests that run for minutes, a
-    wait for another process), and take it again after it. The live sm may be switched in between: the lock is taken only
-    when no switch is announced, and `live_changed` says afterwards whether there was one. The caller's promise, not
-    checked: nothing inside writes a state file, and no other thread of this command does (they share the lock)."""
+    wait for another process), and take it again after it. The live sm may be switched in between; this process keeps its
+    own release. The lock is taken only when no switch is announced (only one that moves state is), and `state_moved` says
+    afterwards whether there was one. The caller's promise, not checked: nothing inside writes a state file, and no other
+    thread of this command does (they share the lock)."""
     import fcntl
 
     held = [handle for handle in _WRITERS_HELD.get() if handle is not None]
@@ -408,6 +379,28 @@ def writers_paused() -> Iterator[None]:
     finally:
         _WRITERS_HELD.reset(token)
         _take_back(held)
+
+
+def writers_beside() -> contextvars.Context:
+    """The context for a thread beside a write command that lives on while the command waits (`writers_paused`): it holds
+    nothing of the command's lock, so what it writes goes through `writers_turn`."""
+    context = contextvars.copy_context()
+    context.run(_WRITERS_HELD.set, ())
+    return context
+
+
+@contextlib.contextmanager
+def writers_turn() -> Iterator[None]:
+    """The writers' lock for one write, for code that runs for minutes without it: in a pause, or in a thread with the
+    context of `writers_beside`. It waits while a switch is announced. Nothing to do where the lock is held already, and
+    outside a write command."""
+    path = _WRITERS_FILE.get()
+    if path is None or any(handle is not None for handle in _WRITERS_HELD.get()):
+        yield
+        return
+    with path.open("a") as handle:  # closing it gives the lock back
+        _take_back([handle])
+        yield
 
 
 def _take_back(handles: list[Any]) -> None:
@@ -436,7 +429,7 @@ SWITCH_LATER_LOCK = "switch-later.lock"  # beside the writers' lock
 
 @contextlib.contextmanager
 def switch_later() -> Iterator[None]:
-    """Ask a switch of the live sm to wait for this part of a command, although it gave the writers' lock back: what it does
+    """Ask a switch that moves state to wait for this part of a command, although it gave the writers' lock back: what it does
     for minutes would be for the version before. The switch waits SM_SWITCH_LATER seconds at most (bin/promote_lib.sh), then it
     goes on; the kernel frees the lock when this process ends. A command that holds no writers' lock asks for nothing."""
     import fcntl
@@ -450,11 +443,18 @@ def switch_later() -> Iterator[None]:
         yield
 
 
-def live_changed() -> bool:
-    """Whether another release became live since this process started (`_live_at_start`). Not whether it differs from the
-    one this process runs: that is always so on the canary, and in a process that an sm of the release before started."""
+def state_moved() -> bool:
+    """Whether another release became live since this process started (`_live_at_start`) and moved the state to other names:
+    what this process would write now nobody reads. A switch that moved nothing does not count: this process ends in the
+    release it began with. Nor does a release that differs from the one this process runs: that is always so on the
+    canary, and in a process that an sm of the release before started."""
     run = _WRITERS_RUN.get()
-    return run is not None and _release() != run[1]
+    if run is None or run[2] is None or _release() == run[1]:
+        return False
+    try:
+        return run[2].stat().st_mtime >= run[3] - SWITCH_SECONDS  # it may have moved between the launcher and the first look
+    except OSError:
+        return False
 
 
 @contextlib.contextmanager
@@ -464,15 +464,16 @@ def writing(rt: Any, cmd: Any) -> Iterator[int | None]:
     `sm self migrate-state` see a pipeline (`sm release cut`, `sm head admit`) the same as a typed write command.
 
     A switch announces itself only for the seconds it needs, so a run that meets one waits it out, without the lock: at
-    most SWITCH_SECONDS, then it is refused, as it is when another release became live meanwhile (pid 0: it was over
-    before this run saw it)."""
+    most SWITCH_SECONDS, then it is refused, as it is when another release moved the state meanwhile (pid 0: it was over
+    before this run saw it). A switch that moves nothing announces nothing and holds nobody."""
     if not getattr(cmd, "writes", False) or _WRITERS_HELD.get():  # inside a write run the switch waits for that run
         with writers_lock(rt, cmd):
             yield None
         return
     commands, clock, met = rt.providers.commands, rt.providers.clock, 0
     until = clock.now() + SWITCH_SECONDS
-    token = _WRITERS_RUN.set((rt.providers, _live_at_start()))
+    project = getattr(rt, "project", None)
+    token = _WRITERS_RUN.set((rt.providers, _live_at_start(), None if project is None else Path(project.home) / STATE_LOG, clock.now()))
     try:
         while True:
             while (pid := switch_pending(commands, clock.now())) is not None and clock.now() < until:
@@ -481,7 +482,7 @@ def writing(rt: Any, cmd: Any) -> Iterator[int | None]:
             with writers_lock(rt, cmd):
                 pid = switch_pending(commands, clock.now())  # announced between the look and the lock: wait again
                 if pid is None or clock.now() >= until:
-                    yield met if pid is None and live_changed() else pid
+                    yield met if pid is None and state_moved() else pid
                     return
     finally:
         _WRITERS_RUN.reset(token)

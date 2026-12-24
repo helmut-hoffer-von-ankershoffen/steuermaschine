@@ -615,14 +615,13 @@ def test_tick_wakes_when_the_queue_file_changed_and_ticks_again_when_the_interva
 
 
 def test_the_look_for_the_flow_record_never_keeps_a_new_entry_waiting(rt, gh, monkeypatch):
-    """It comes after the tick, without its lock, gives way when an entry comes in, and the loop takes that entry at once."""
+    """It comes after the tick, gives way when an entry comes in, and the loop takes that entry at once."""
     from steuermaschine_heinzel.native.flow_lib import catch_up
 
     seen = []
 
     def look(_, waits):
-        with area._LOOP["module"].tick_lock():  # free: `sm queue checkpoint` may have it
-            seen.append(waits())
+        seen.append(waits())
         assert invoke(rt, ["queue", "add", "801"]).exit_code == 0
         seen.append(waits())
 
@@ -641,135 +640,6 @@ def test_a_second_loop_waits_for_the_lock_holder_and_a_negative_interval_is_a_us
         fcntl.flock(other, fcntl.LOCK_EX)
         out = invoke(rt, ["daemon", "queue"])
         assert out.exit_code == 75 and "another queue loop holds" in out.stderr
-
-
-# ----------------------------------------------------------------------------- main proof in the tick (Core ADR 0149)
-PROOF_PLAN = 'WHOLE_SUITES = {"web": VITEST_ALL}\nMAIN_PROOF_CONTEXT = "hz/main-proof"\n'
-
-
-def proof_ready(sha=MAIN, run=21, state="ready", reason="its push run is green with CI OK: the judge can run"):
-    from steuermaschine_heinzel.native import merge_ledger
-
-    return merge_ledger.MainProof(state=state, sha=sha, run=run, reason=reason)
-
-
-def detached(gh) -> list[list[str]]:
-    """The judges the tick started (it also starts a performance measurement: test_native_performance.py)."""
-    return [c for c in gh.calls if c[:2] == ["sh", "-c"] and "performance" not in c]
-
-
-def tier_main(rt, gh, monkeypatch, push_run: dict) -> None:
-    """The merge tier at main with the main proof, and main's push run as GitHub shows it: read by the REAL command."""
-    import base64
-
-    from steuermaschine_heinzel.native import merge_tier
-    from steuermaschine_heinzel.native.queue_lib import hzlib
-
-    monkeypatch.setattr(hzlib, "merge_tier", lambda: True)
-    for table in (rt.settings.of("heinzel"), rt.settings):  # the merged view too: core_repo_dir has no default
-        table.update(repo=CORE, core_repo_dir=str(rt.state_file.parent / "core"))
-    gh.on(f"contents/{merge_tier.PLAN_PATH}", {"encoding": "base64", "content": base64.b64encode(PROOF_PLAN.encode()).decode()})
-    gh.on("git/ref/heads/main", {"object": {"sha": MAIN}}).on(f"commits/{MAIN}/statuses", [])
-    gh.on(f"head_sha={MAIN}", {"workflow_runs": [{"id": 21, "head_sha": MAIN, **push_run}]})
-    gh.on("actions/runs/21/jobs", {"jobs": [{"name": "CI OK", "conclusion": "success"}]})
-    gh.on("nohup", "").on("cat-file -e", "")
-
-
-def test_a_pending_main_run_does_not_block_the_tick_and_records_nothing(rt, gh, monkeypatch):
-    """The tick asks the real `queue main-proof --check` once: a few reads, no judge, no clone, nothing recorded."""
-    tier_main(rt, gh, monkeypatch, {"status": "in_progress"})
-    tick = area.QueueTick.model_validate(json.loads(invoke(rt, ["--format", "json", "daemon", "queue"]).stdout))
-    assert tick.ran and any(f"main proof {MAIN[:9]}: waiting: its push run has not finished" in line for line in tick.lines), tick.lines
-    assert detached(gh) == [] and "main_proof" not in json.loads(rt.state_file.read_text())
-    assert not [c for c in gh.calls if c[0] in ("uv", "git") and "clone" in c] and not gh.writes()
-    asked = [line for line in gh.lines() if f"head_sha={MAIN}" in line]
-    assert len(asked) == 1  # once per tick; the next tick asks again
-    area.reset()
-    invoke(rt, ["daemon", "queue"])
-    assert len([line for line in gh.lines() if f"head_sha={MAIN}" in line]) == 2 and detached(gh) == []
-
-
-def test_a_green_main_run_starts_the_judge_detached_once_per_commit(rt, gh, monkeypatch):
-    tier_main(rt, gh, monkeypatch, {"status": "completed", "conclusion": "success"})
-    first = area.QueueTick.model_validate(json.loads(invoke(rt, ["--format", "json", "daemon", "queue"]).stdout))
-    assert any(f"main proof {MAIN[:9]}: judge started detached (run 21; log main-proof.log)" in line for line in first.lines), first.lines
-    (started,) = detached(gh)
-    assert started[3] == str(rt.state_file.with_name("main-proof.log")) and "os.setsid()" in started[6]  # its own session
-    assert started[-4:] == ["queue", "main-proof", "--sha", MAIN]
-    record = json.loads(rt.state_file.read_text())["main_proof"]
-    assert (record["sha"], record["run"]) == (MAIN, 21)
-    assert not [c for c in gh.calls if c[0] == "uv"]  # the judge never runs inside the tick
-    area.reset()
-    again = area.QueueTick.model_validate(json.loads(invoke(rt, ["--format", "json", "daemon", "queue"]).stdout))
-    assert len(detached(gh)) == 1 and any("attempted already (run 21); not repeated" in line for line in again.lines), again.lines
-    assert json.loads(rt.state_file.read_text())["main_proof"] == record  # the tick's own save keeps the record
-
-
-def test_a_main_commit_the_core_clone_lacks_waits_and_spends_no_attempt(rt, gh, monkeypatch):
-    from steuermaschine.protocols import Result
-
-    tier_main(rt, gh, monkeypatch, {"status": "completed", "conclusion": "success"})
-    gh.on("cat-file -e", Result(1, "", ""))  # the clone was not fetched yet
-    tick = area.QueueTick.model_validate(json.loads(invoke(rt, ["--format", "json", "daemon", "queue"]).stdout))
-    assert any("waiting: main's commit is not in the Core clone" in line for line in tick.lines), tick.lines
-    assert detached(gh) == [] and "main_proof" not in json.loads(rt.state_file.read_text())
-    area.reset()
-    gh.on("cat-file -e", "")  # fetched: the next tick starts the judge
-    invoke(rt, ["daemon", "queue"])
-    assert len(detached(gh)) == 1 and json.loads(rt.state_file.read_text())["main_proof"]["sha"] == MAIN
-
-
-def test_the_next_green_main_commit_gets_its_own_attempt(rt, gh, monkeypatch):
-    from steuermaschine_heinzel.native.queue_lib import hzlib
-
-    monkeypatch.setattr(hzlib, "merge_tier", lambda: True)
-    asked = []
-    monkeypatch.setattr(area, "call", lambda command, **kw: asked.append((command.path, kw)) or proof_ready())
-    gh.on("nohup", "")
-    invoke(rt, ["daemon", "queue"])
-    assert asked == [("queue main-proof", {"check": True})] and len(detached(gh)) == 1
-    area.reset()
-    monkeypatch.setattr(area, "call", lambda command, **kw: proof_ready(sha="c" * 40, run=22))
-    invoke(rt, ["daemon", "queue"])
-    assert len(detached(gh)) == 2 and json.loads(rt.state_file.read_text())["main_proof"]["sha"] == "c" * 40
-
-
-def test_the_tick_checks_main_proof_only_with_the_merge_tier(rt, gh, monkeypatch):
-    from steuermaschine_heinzel.native.queue_lib import hzlib
-
-    asked = []
-    monkeypatch.setattr(area, "call", lambda command, **kw: asked.append(command.path) or proof_ready())
-    monkeypatch.setattr(hzlib, "merge_tier", lambda: False)
-    old = area.QueueTick.model_validate(json.loads(invoke(rt, ["--format", "json", "daemon", "queue"]).stdout))
-    assert old.ran and asked == [] and not any("main proof" in line for line in old.lines)  # an older Core: nothing changes
-    assert detached(gh) == [] and "main_proof" not in json.loads(rt.state_file.read_text())
-
-
-def test_a_refused_or_failing_check_is_a_log_line(rt, gh, monkeypatch):
-    from steuermaschine.engine import Refuse
-    from steuermaschine.protocols import Result
-    from steuermaschine_heinzel.native.queue_lib import hzlib
-
-    monkeypatch.setattr(hzlib, "merge_tier", lambda: True)
-
-    def refused(command, **kw):
-        raise Refuse("cannot read main: down", "sm queue main-proof")
-
-    monkeypatch.setattr(area, "call", refused)
-    done = invoke(rt, ["--format", "json", "daemon", "queue"])
-    assert done.exit_code == 0 and any("main proof: cannot read main" in line for line in json.loads(done.stdout)["lines"])
-    area.reset()
-    monkeypatch.setattr(area, "call", lambda command, **kw: 1 / 0)
-    done = invoke(rt, ["--format", "json", "daemon", "queue"])
-    assert done.exit_code == 0 and any("main proof failed: ZeroDivisionError" in line for line in json.loads(done.stdout)["lines"])
-    area.reset()
-    monkeypatch.setattr(area, "call", lambda command, **kw: proof_ready())
-    gh.on("nohup", Result(1, "", "no shell"))
-    done = invoke(rt, ["--format", "json", "daemon", "queue"])
-    assert any("could not start the judge (exit 1); a later tick tries again" in line for line in json.loads(done.stdout)["lines"])
-    assert "main_proof" not in json.loads(rt.state_file.read_text())  # nothing ran: no attempt is spent
-
-
 
 
 def test_a_pinned_failure_with_a_later_main_pass_is_not_listed_as_a_blocker(monkeypatch):

@@ -13,7 +13,7 @@ SOURCES = [*(REPO / "src").rglob("*.py"), *(REPO / "plugins/heinzel/src").rglob(
 PATH = re.compile(r"actions/jobs/[^/]+/logs$")
 ALLOWED = {"src/steuermaschine/github/logs.py": "the one place", "plugins/heinzel/src/steuermaschine_heinzel/native/kept.py": "a pattern that recognises such a call"}
 FLAG = {"src/steuermaschine/github/logs.py": "the one place", "plugins/heinzel/src/steuermaschine_heinzel/native/kept.py": "recognises such a call",
-        "plugins/heinzel/src/steuermaschine_heinzel/native/queue_lib/main_checkpoint_reader.py": "a program that runs beside Core's own code and imports nothing of sm"}
+        "plugins/heinzel/src/steuermaschine_heinzel/native/queue_lib/full_pr_reader.py": "a program that runs beside Core's own code and imports nothing of sm"}
 
 
 def written(node):

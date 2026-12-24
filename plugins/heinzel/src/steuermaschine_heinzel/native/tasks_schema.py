@@ -33,7 +33,7 @@ class SchemaShown(Model):
                 *(f"  {name:<9} {', '.join(values)}" for name, values in self.groups.items())]
 
 
-@native("beads schema", writes=False, help=H(
+@native("work schema", writes=False, help=H(
     "The issue vocabulary: kinds, label groups, metadata keys and values; --export writes the schema file for other readers.",
     "Use before filing or correcting a bead, and to give the hz Issues plugin the same vocabulary.",
     "nothing; with --export PATH one file (bead-schema.toml) at PATH.",
@@ -54,7 +54,7 @@ def beads_schema(export: str = typer.Option("", "--export", metavar="PATH", help
     return shown
 
 
-@native("beads lint", writes=True, help=H(
+@native("work lint", writes=True, help=H(
     "Check issues against the schema: one line per finding, `ID RULE message -> fix`; exit 1 on any error.",
     "Use at every tick (--summary), after filing or triaging a bead (ID), and as the CI gate (--since the cut-over).",
     "nothing; with --fix one bd update per bead for the repairs that need no judgment (renames, type from kind,\n"
@@ -75,22 +75,22 @@ def beads_lint(ids: list[str] | None = typer.Argument(None, metavar="[ID...]", h
     return fields.lint(fields.Schema(runtime()), list(ids or []), rules, since, summary, fix, warnings=not errors)
 
 
-@native("beads backfill", writes=True, help=H(
+@native("work backfill", writes=True, help=H(
     "Fill the schema fields a script can know on the beads that are not closed; a dry run unless --apply.",
     "Use at the cut-over, once (docs/bead-schema.md section 6), then `sm work lint --fix`.",
-    "nothing; with --apply first `bd backup sync`, then one bd update per bead. It fills only what is absent: a set\n"
-    "key, a label group with a value or a phase is never changed, and each bead is read again right before it is written.",
+    "nothing; with --apply first `bd backup sync`, then one bd update per bead that changes. It fills only what is absent:\n"
+    "a set key, a label group with a value or a phase is never changed. The plan is made without the tracker's lock; each\n"
+    "bead that changes is read again right before it is written.",
     "sm work backfill",
     "sm work backfill --apply; then sm work lint --summary",
     "Prints how many beads would change and the count per field (+label, -label, key, inferred:key). Guessed values are\n"
     "named in the metadata key `inferred`. Description and priority are never changed."))
-@sync.synced_write_if("apply")
 def beads_backfill(ids: list[str] | None = typer.Argument(None, metavar="[ID...]", help="Only these beads."),
                    apply: bool = typer.Option(False, "--apply", help="Write.")) -> fields.Backfill:
     return fields.backfill(fields.Schema(runtime()), apply, list(ids or []))
 
 
-@native("beads set", writes=True, help=H(
+@native("work set", writes=True, help=H(
     "Change labels, metadata and native fields of a bead through the schema's rules.",
     "Use for every correction of a bead; a move back, a waiting tag or a priority far from the severity needs WHY.",
     "one bd update; with WHY one `Triage` comment.",
@@ -108,7 +108,7 @@ def beads_set(bead: str = ID, items: list[str] = typer.Argument(..., metavar="+T
     return fields.set_fields(fields.Schema(runtime(), by, as_agent), bead, items)
 
 
-@native("beads triage", writes=True, help=H(
+@native("work triage", writes=True, help=H(
     "Record a checker's verdict on a bead: the `Triage` comment and the fields, in one step.",
     "Use at the end of every check of a bead (docs/bead-schema.md section 5); never on a bead you filed.",
     "one bd update and one comment; valid: phase clarified; ask: needs-owner and due_at; fixed in, duplicate of,\n"
@@ -127,7 +127,7 @@ def beads_triage(bead: str = ID, verdict: str = typer.Argument(..., metavar="VER
     return fields.triage(fields.Schema(runtime(), by, as_agent), bead, verdict, evidence, remains, list(items or []))
 
 
-@native("beads confirm", writes=True, help=H(
+@native("work confirm", writes=True, help=H(
     "Record that a bug was made to happen (tag confirmed, confirmed_in), or that a real try failed (--not).",
     "Use after you reproduced a bug, or tried and could not; reading the code is not a confirmation.",
     "one bd update and one `Triage` comment; --not also adds needs-owner with a due date.",
@@ -147,7 +147,7 @@ def beads_confirm(bead: str = ID, how: str = typer.Argument("", metavar="HOW", h
     return fields.confirm(fields.Schema(runtime(), by, as_agent), bead, how, ref, version, tried, ask)
 
 
-@native("beads verify", writes=True, help=H(
+@native("work verify", writes=True, help=H(
     "Record that a fix or feature works in a released build and CLOSE the bead; --still: it does not, back to ready.",
     "Use after a release, on the released build, repeating the steps or the test that confirmed it.",
     "one bd update and one `Triage` comment; without --still also CLOSES the bead.",
@@ -166,7 +166,7 @@ def beads_verify(bead: str = ID, how: str = typer.Argument("", metavar="HOW", he
     return fields.verify(fields.Schema(runtime(), by, as_agent), bead, how, ref, version, still)
 
 
-@native("beads stats", writes=False, help=H(
+@native("work stats", writes=False, help=H(
     "Bead counts: open and closed (today, this week), open beads by priority, phase, kind, severity, size, repo, area, tags, target; lint errors.",
     "Use when the owner asks how the work list stands, or before planning a release (--release).",
     "nothing (read-only: one bd list).",

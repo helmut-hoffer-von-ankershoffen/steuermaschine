@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import json
 import subprocess
 from pathlib import Path
 
@@ -194,6 +195,104 @@ def test_a_refused_move_stops_the_switch(tmp_path):
     old = release(tmp_path, "old2")
     done = bash(f'migrate_state_to "{old}" old.toml "{new2}" new.toml; echo rc=$?', tmp_path)
     assert done.stdout.strip().endswith("rc=1")
+
+
+def knowing(tmp_path: Path, name: str, *moves: tuple[str, str], journals: bool = True, answer: str = "") -> str:
+    """A fake release with these MOVES, (path, state) each: the two words `state_to_move` takes for it."""
+    program = tmp_path / name / "steuermaschine"
+    program.parent.mkdir(parents=True)
+    rows = [{"old": f"/old/{path}", "new": str(tmp_path / "new" / path), "state": state} for path, state in moves]
+    (tmp_path / name / "moves.json").write_text(answer or json.dumps({"action": "list", "moves": rows}))
+    program.write_text(f"""#!/bin/sh
+case "$*" in
+  "self migrate-state --help") echo "{'run states move into their subject' if journals else 'state files'}"; echo "    journals (--back)" ;;
+  "--format json self migrate-state --list") cat "{tmp_path / name / 'moves.json'}" ;;
+  *) echo "{name} $*" >> "$HOME/calls" ;;
+esac
+""")
+    program.chmod(0o755)
+    return f'"{program}" "{tmp_path / name}.toml"'
+
+
+def test_a_switch_moves_state_only_when_the_two_releases_read_it_under_other_names(tmp_path):
+    (tmp_path / "new").mkdir()
+    (tmp_path / "new" / "gone").touch()
+    done = [("queue", "new"), ("lock", "none"), ("log", "moved")]
+    live = knowing(tmp_path, "live", *done)
+    ask = lambda target, other=live: bash(f"state_to_move {target} {other}", tmp_path)  # noqa: E731
+    assert (ask(knowing(tmp_path, "same", *done, ("fresh", "none"))).stdout, ask(live, "").stdout) == ("", "")
+    assert ask(knowing(tmp_path, "forward", *done, ("focus", "old"))).stdout == f"/old/focus -> {tmp_path / 'new' / 'focus'}\n"
+    more = knowing(tmp_path, "more", *done, ("gone", "new"), ("deleted", "new"), ("never", "none"))  # `deleted` is no file any more
+    assert ask(knowing(tmp_path, "fewer", *done), more).stdout == f"{tmp_path / 'new' / 'gone'} -> /old/gone\n"
+    files = knowing(tmp_path, "files", *done, journals=False)
+    assert ask(files).stdout == ask(live, files).stdout == "the run states: files <-> journals\n"
+    assert ask(files, "").stdout == ""  # a first install: no run has a state
+    assert ask(knowing(tmp_path, "mute", answer="Traceback")).stdout == "unknown: the target release does not list its moves\n"
+    assert not (tmp_path / "calls").exists()  # it only asked
+
+
+RELEASED = (  # the state names of the Heinzel plugin in v0.74.0; a name a later release adds is written here too
+    "queue.json", "queue.lock", "queue.log", "train", "release.json", "release.json.*", "release.lock", "release", "release-holds", "release-flow",
+    "release-tag-on-main", "release-dropped", "release-rejections", "release-plugins.json", "release-waiver.json", "release-main-gate.json", "merge-freeze",
+    "gate.*", "gate-allow-full.log", "alarm.json", "alarm.lock", "note.lock", "ask.lock", "ask-watermark.json", "flakes", "ci-deferred.txt",
+    "assets-health.json", "focused-pr-registry.lock", "focused-admission-receipts", "focused-release-admission-attempts", "focused-admission-work",
+    "focused-validator", "go-focus.json", "governor.json", "status-slots.json", "next-claims.json", "next.json", "rehearse.json", "live-uv.log",
+    "crash-ack.ts", "uv-ack.ts")
+SAFE_TO_LOSE: set[str] = set()  # names that left the list after the last release that knew them was gone from every host
+
+
+def test_no_state_name_of_a_released_version_is_lost():
+    from steuermaschine_heinzel import state
+
+    assert set(RELEASED) - SAFE_TO_LOSE == set(state.NAMES)
+
+
+def test_a_switch_from_the_last_release_moves_nothing_with_every_state_file_present(tmp_path, monkeypatch):
+    from steuermaschine.app import Runtime
+    from steuermaschine.config import Project
+    from steuermaschine.plugins import stack_of
+    from steuermaschine.testing import fake_providers, invoke
+    from steuermaschine_heinzel import state
+    from steuermaschine_heinzel.plugin import plugin
+
+    stack = stack_of(plugin)
+    settings, _ = stack.validate({}, tmp_path)
+    rt = Runtime(Project(name="heinzel", plugin="heinzel", root=tmp_path, plugins=["heinzel"]), stack, settings, _providers=fake_providers())
+    for name in (n.replace("*", "x") for n in RELEASED):  # as an older release left them: the file here, a link at its first name
+        new, old = rt.project.home / name, state.old_of(name)
+        new.parent.mkdir(parents=True, exist_ok=True)
+        old.parent.mkdir(parents=True, exist_ok=True)
+        new.write_text("{}")
+        old.symlink_to(new)
+
+    def knows(names: tuple[str, ...], word: str) -> str:
+        monkeypatch.setattr(state, "NAMES", names)
+        listed = invoke(rt, ["--format", "json", "self", "migrate-state", "--list"])
+        assert (listed.exit_code == 0 and "status-slots.json" in listed.stdout) or word == "forgetful"
+        return knowing(tmp_path, word, answer=listed.stdout)
+
+    now = state.NAMES
+    live = knows(RELEASED, "live")
+    assert bash(f"state_to_move {knows(now, 'target')} {live}", tmp_path).stdout == ""
+    forgetful = knows(tuple(n for n in now if n != "status-slots.json"), "forgetful")
+    slots = rt.project.home / "status-slots.json"
+    assert bash(f"state_to_move {forgetful} {live}", tmp_path).stdout == f"{slots} -> {state.old_of('status-slots.json')}\n"
+
+
+def test_what_a_switch_without_moves_leaves_for_later_never_fails_it(tmp_path):
+    ran = bash(f"tidy_state {knowing(tmp_path, 'live')}; echo rc=$?", tmp_path)
+    assert ran.stdout == "rc=0\n" and (tmp_path / "calls").read_text() == "live self migrate-state\n"
+    busy = release(tmp_path, "busy", fails="self migrate-state")
+    later = bash(f'tidy_state "{busy}" c.toml; echo rc=$?', tmp_path)
+    assert later.stdout == "the journals are made smaller at a later switch\nrc=0\n"
+
+
+def test_the_name_every_running_command_calls_is_written_only_when_it_leads_elsewhere(tmp_path):
+    link = tmp_path / ".local" / "bin" / "sm"
+    assert bash(f'link_sm "{tmp_path}/a"', tmp_path).returncode == 0 and link.readlink() == tmp_path / "a" / "bin" / "sm"
+    kept = link.lstat().st_ino
+    assert bash(f'link_sm "{tmp_path}/a"', tmp_path).returncode == 0 and link.lstat().st_ino == kept
+    assert bash(f'link_sm "{tmp_path}/b"', tmp_path).returncode == 0 and link.readlink() == tmp_path / "b" / "bin" / "sm"
 
 
 def test_promote_and_rollback_migrate_the_state_before_they_switch():

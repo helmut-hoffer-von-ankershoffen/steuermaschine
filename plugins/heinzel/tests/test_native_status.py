@@ -86,9 +86,7 @@ def test_json_is_one_document_of_the_model(tmp_path):
     assert out.exit_code == 0, out
     report = status_mod.Status.model_validate_json(out.stdout)
     assert [g.repo for g in report.gate] == ["heinzel", "heinzel-plugins", "heinzel-acme"] and report.gate[0].required == ["merge-gate", "coverage-floor"]
-    assert report.slots and report.slots.source == "live" and report.slots.heads_left == 43 and report.slots.used_bytes["FOCUSED_CI_PLANS"] == 47970
     assert {p.group for p in report.prs} == {"ready", "needs work"} and report.no_owner == ["#797", "#784"] and report.read_only
-    assert "x" * 100 not in out.stdout  # a variable value never leaves the probe
 
 
 def test_check_exits_one_and_names_the_pull_requests_without_owner(tmp_path):
@@ -97,30 +95,18 @@ def test_check_exits_one_and_names_the_pull_requests_without_owner(tmp_path):
 
 
 # ------------------------------------------------------------------ degraded reads
-def test_a_repository_that_cannot_be_listed_and_unreadable_slots_are_named_not_fatal(tmp_path):
+def test_a_repository_that_cannot_be_listed_is_named_not_fatal(tmp_path):
     fake = recorded()
     fake.on("-F repo=heinzel-acme", 502)
-    fake.on("actions/variables", 502)
     out = invoke(runtime_for(tmp_path, fake, status_gate_notes={"heinzel-private": "private, no CI: nothing to gate"}), ["status"])
     assert out.exit_code == 0, out
     lines = out.stdout.splitlines()
-    assert "heinzel-private: private, no CI: nothing to gate" in lines and not any(line.startswith("Focused slots") for line in lines)
-    assert any(line.startswith("UNKNOWN  could not list heinzel-acme: ") for line in lines) and any(line.startswith("UNKNOWN  focused slots: ") for line in lines)
+    assert "heinzel-private: private, no CI: nothing to gate" in lines
+    assert any(line.startswith("UNKNOWN  could not list heinzel-acme: ") for line in lines)
     assert not any("acme #" in line for line in lines)
     fake.on("repos/helmut-hoffer-von-ankershoffen/heinzel/rulesets", 502)
     out = invoke(runtime_for(tmp_path, fake), ["status"])
     assert "  <<< RULESET UNREAD" in out.stdout.splitlines()[2] and any(line.startswith("UNKNOWN  ruleset of heinzel: ") for line in out.stdout.splitlines())
-
-
-def test_slots_fall_back_to_the_last_hourly_read(tmp_path):
-    state = tmp_path / "state"
-    state.mkdir()
-    (state / "status-slots.json").write_text(json.dumps({"at": 1, "sizes": {"FOCUSED_CI_PLANS": 1000}}))
-    fake = recorded()
-    fake.on("actions/variables", 502)
-    out = invoke(runtime_for(tmp_path, fake), ["--format", "json", "status"])
-    report = status_mod.Status.model_validate_json(out.stdout)
-    assert report.slots and report.slots.source == "cache" and report.slots.used_bytes["FOCUSED_CI_PLANS"] == 1000 and report.unknown == []
 
 
 def test_an_unreadable_action_table_is_named(tmp_path):
@@ -224,8 +210,3 @@ def test_rows_ages_owners_and_keys_per_repository():
     assert table.age("2026-11-12T02:00:00Z", NOW) == "10h" and table.age("2026-11-12T13:00:00Z", NOW) == "0m"
     text = table.render(rows, True)
     assert "**Ready** (2)" in text and "| plugins #38 | a title | CLEAN |  | 3d | wait | you |" in text
-
-
-def test_slot_line_counts_free_bytes_and_heads():
-    line = table.slot_line({"FOCUSED_CI_PLANS": 49152, "FOCUSED_CI_PLANS_V2_0": 40000, "FOCUSED_CI_PLANS_V2_1": 40000, "FOCUSED_CI_PLANS_V2_2": 40000, "FOCUSED_CI_PLANS_V2_3": 38100})
-    assert line.endswith("V2_3 38100/40000; 1900 B free, ~1 heads left (at ~1.9 KB per head)")

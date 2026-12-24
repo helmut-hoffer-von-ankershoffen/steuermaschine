@@ -1,6 +1,7 @@
 import argparse, json, os, re, subprocess
 from . import wire  # moved: records, processes and what used to be separate scripts
 from ..release_lib import stage
+from ..tasks_lib import schema
 CORE = "helmut-hoffer-von-ankershoffen/heinzel"
 CORE_DIR = wire.core_checkout()  # moved: the read-only core checkout, from the plugin's settings
 PR_RE = re.compile(r"(?:#|PR\s*|pull/)(\d{3,4})\b")
@@ -13,7 +14,7 @@ def pr_refs(text):
 def triage(beads, shows, merged):
     """beads: overdue list; shows: id -> text; merged: set of merged PR numbers -> [(id, title, [prs])] closable."""
     out = []
-    for b in beads:
+    for b in (b for b in beads if not schema.from_hz(b)):  # what the owner sent from hz is never closed by a sweep
         hit = [n for n in pr_refs(shows.get(b["id"], "")) if n in merged]
         if hit:
             out.append((b["id"], b["title"][:70], hit))

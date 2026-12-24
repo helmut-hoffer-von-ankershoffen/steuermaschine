@@ -43,7 +43,7 @@ def test_no_module_of_the_package_reaches_a_script_directory_or_loads_a_sibling_
         if path.name == "moved_map.py":  # holds the old text of the replaced lines, as anchors of the move
             continue
         text = path.read_text()
-        assert "SourceFileLoader" not in text or path.name == "main_checkpoint_reader.py", path
+        assert "SourceFileLoader" not in text or path.name == "full_pr_reader.py", path
         assert not re.search(r"wire\.(sibling|scripts_dir)|sys\.path\.(insert|append)\(.*(TOOLS|tools)", text), path
         assert not re.search(r"""\[str\([^\]]*/ ["']hz-""", text), path  # no argv that starts an old script
 
@@ -147,25 +147,24 @@ def test_run_outside_a_native_command_and_for_calls_the_runner_cannot_express_is
 
 
 # ----------------------------------------------------------------------------- review findings B3 and D1
-def test_the_checkpoint_reader_starts_as_a_program_of_its_own_and_gets_past_its_imports():
+def test_the_full_pr_reader_starts_as_a_program_of_its_own_and_gets_past_its_imports():
     """The queue starts this file isolated (`python -I FILE`, no package around it). With a relative import in it the
-    reader died before reading its request and the checkpoint could never permit a merge (review finding B3)."""
-    from steuermaschine_heinzel.native.queue_lib import main_checkpoint, main_checkpoint_reader, moved_map
+    reader died before reading its request (review finding B3)."""
+    from steuermaschine_heinzel.native.queue_lib import full_pr, full_pr_reader
 
-    reader = Path(main_checkpoint_reader.__file__)
-    assert "main_checkpoint_reader.py" in moved_map.STANDALONE
+    reader = Path(full_pr_reader.__file__)
     assert "from . import" not in reader.read_text() and "wire." not in reader.read_text()
     done = subprocess.run([sys.executable, "-I", str(reader)], input=b"{}", capture_output=True, timeout=60, check=False)
     assert b"relative import" not in done.stderr and b"ImportError" not in done.stderr and b"ModuleNotFoundError" not in done.stderr, done.stderr
     assert b"KeyError: 'reader_head'" in done.stderr  # it read the (empty) request: every import worked
-    source = Path(main_checkpoint.__file__).read_text()
-    assert 'str(Path(__file__).with_name("main_checkpoint_reader.py"))' in source  # the queue still starts the file beside it
+    source = Path(full_pr.__file__).read_text()
+    assert 'str(Path(__file__).with_name("full_pr_reader.py"))' in source  # full_pr starts the file beside it
 
 
 @pytest.mark.skipif(shutil.which("uv") is None, reason="uv is not installed")
-def test_the_checkpoint_reader_starts_exactly_as_the_queue_starts_it(tmp_path, monkeypatch):
-    """The same argument list as main_checkpoint.isolated_reader, a real process, nothing patched."""
-    from steuermaschine_heinzel.native.queue_lib import main_checkpoint, main_checkpoint_reader
+def test_the_full_pr_reader_starts_exactly_as_the_queue_starts_it(tmp_path, monkeypatch):
+    """The same argument list as full_pr.isolated_reader, a real process, nothing patched."""
+    from steuermaschine_heinzel.native.queue_lib import full_pr, full_pr_reader
 
     seen = {}
     real = subprocess.run
@@ -175,10 +174,10 @@ def test_the_checkpoint_reader_starts_exactly_as_the_queue_starts_it(tmp_path, m
         return real(argv, **{**kwargs, "env": {**os.environ, "UV_OFFLINE": os.environ.get("UV_OFFLINE", "")}})
 
     monkeypatch.setattr(subprocess, "run", spy)
-    with pytest.raises(ValueError, match="protected focused reader refused"):
-        main_checkpoint.isolated_reader({})
+    with pytest.raises(ValueError, match="protected full PR reader refused"):
+        full_pr.isolated_reader({})
     assert seen["argv"][:8] == ["uv", "run", "--no-project", "--no-build", "--with", "coverage==7.17.0", "python", "-I"]
-    assert seen["argv"][8] == main_checkpoint_reader.__file__
+    assert seen["argv"][8] == full_pr_reader.__file__
     monkeypatch.undo()
     done = subprocess.run(seen["argv"], input=b"{}", capture_output=True, timeout=180, check=False)
     if b"relative import" in done.stderr:

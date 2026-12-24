@@ -26,6 +26,7 @@ from .go_lib import decide as rules
 from .go_lib import legacy, probes, views
 from .go_lib import live as live_commands
 from .go_lib.words import Words
+from .release_lib import rc
 from .surface import RENAMES
 
 
@@ -89,7 +90,8 @@ class Go(Model):
         d = {"alerts": [f"{a.text}  (silence: sm alarm ack {a.key})" for a in self.alarms], "phase": self.phase, "next": self.next,
              "next_for": self.next_for, "waiting": self.waiting_on, "then": self.then, "trap": self.trap,
              "also": [a.phase for a in self.also], "side": self.aside, "facts": self.facts, "unknown": self.unknown}
-        return [*head, *rules.render(d, self.show), f"         ({self.seconds}s, read-only)"]
+        lines = [*head, *rules.render(d, self.show)]
+        return [*lines[:-1], f"{lines[-1]}  ({self.seconds}s, read-only)"]
 
 
 WRITING = re.compile(r"(^|\s)sm (ship|release (drive|resume|\d)|queue add|mini update|head ship|pr update)\b|--live\b")
@@ -120,7 +122,8 @@ def world_of(providers: Any, settings: Any) -> probes.World:
     rehearsal = providers.store.load(probes.REHEARSAL_KIND, probes.REHEARSAL_KEY)  # written by `sm release rehearse` and its daemon
     runs = [state for kind in probes.PIPELINE_KINDS for state in states(providers.store, kind) if state]  # `sm head admit`, `sm release cut`
     return probes.World(commands=providers.commands, clock=providers.clock, focus_list=focus_list if isinstance(focus_list, dict) else None, acks=dict(acks),
-                        rehearsal=rehearsal, runs=runs, journals=getattr(providers.store, "journals", None),
+                        rehearsal=rehearsal, runs=runs, requests=(providers.store.load(rc.REQUEST_KIND, rc.REQUEST_KEY) or {}).get("requests") or [],
+                        journals=getattr(providers.store, "journals", None),
                         state_dir=statedir.dashboard_dir(s),
                         core=str(Path(str(s["core_repo_dir"])).expanduser()) if s.get("core_repo_dir") else "", repo=str(s.get("repo") or ""), settings=dict(s))
 

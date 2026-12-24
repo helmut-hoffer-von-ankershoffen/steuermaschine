@@ -85,7 +85,9 @@ class Specs:
     @hookspec
     def sm_state_moves(self, settings: Any, home: Any) -> list[Any]:
         """`statemove.Move`s: state paths of an earlier release and their names in this one (`home`: the project's
-        state directory). `sm self migrate-state` moves them in one pass; nothing moves at run time."""
+        state directory). `sm self migrate-state` moves them in one pass; nothing moves at run time. A switch between two
+        releases with the same moves, all done, waits for no command; a new move here makes the switch wait for the
+        commands that write. A move that is dropped here goes back at the switch: keep it while an older release may be live."""
         raise NotImplementedError  # a specification: pluggy calls the plugins' implementations, never this
 
     @hookspec

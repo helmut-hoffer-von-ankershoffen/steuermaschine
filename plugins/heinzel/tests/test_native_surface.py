@@ -68,7 +68,7 @@ def test_every_next_is_a_visible_command_that_parses(tmp_path):
     words = Words()
     texts = [getattr(words, name)(*sample(getattr(words, name))) for name, _ in inspect.getmembers(words, inspect.ismethod) if name not in SKIP]
     texts += [words.pipeline("head", "admit", "/tmp/wt"), words.pipeline("release", "cut", "0.9.55"), words.drop("0.9.55", False), words.focus("list")]
-    texts += [f"{r.old} --help" for r in RENAMES]  # every old name, translated, is a visible command
+    texts += [f"{r.old} --help" for r in RENAMES if r.new]  # every old name, translated, is a visible command
     problems = []
     for text in texts:
         shown = surface.translate(text if text.startswith("sm") or " sm " in text else f"{PROG} {text}", RENAMES)
@@ -95,8 +95,6 @@ def test_the_resolver_answers_an_old_name(tmp_path):
     assert out.exit_code == 2 and "Did you mean: sm review sonar [PR]" in out.stderr
     out = invoke(app_runtime(tmp_path), ["ci", "sonar-close", "--pull-request", "1"])
     assert out.exit_code == 2 and "Renamed: sm review sonar (was: sm ci sonar-close)" in out.stderr and out.stdout == ""
-    out = invoke(app_runtime(tmp_path), ["beads", "tasks", "add", "a title"])
-    assert out.exit_code == 2 and "Renamed: sm work add (was: sm beads tasks add)" in out.stderr
 
 
 def test_why_picks_the_subject_kind():

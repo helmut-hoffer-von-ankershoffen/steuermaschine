@@ -18,8 +18,8 @@ from .agents_lib.table import AgentsSettings
 __all__ = ["AgentsSettings"]
 
 
-AGENTS = Group("beads agents", H(
-    "beads agents: the routing table of running agents (bead, pull request, agent id, model).",
+AGENTS = Group("work agents", H(
+    "work agents: the routing table of running agents (bead, pull request, agent id, model).",
     "Use when an agent is started (add its row) or must be messaged or resumed (find its id).",
     "add appends a routing row. report updates only this project's local worker journal. list only reads.",
     "sm work agents list",
@@ -33,7 +33,7 @@ def _file() -> Path:
     return path
 
 
-@native("beads agents add", writes=True, replaces=("hz-agent",), help=H(
+@native("work agents add", writes=True, replaces=("hz-agent",), help=H(
     "Add one agent to the routing table: bead, pull request, agent id, model, once per agent id.",
     "Use at the moment an agent is started, so it can be messaged and resumed after a context reset.",
     "adds one row at the end of the routing table file (setting agents_table), under a lock and by an atomic rename;\n"
@@ -54,7 +54,7 @@ def beads_agents_add(bead: str = typer.Argument(..., metavar="BEAD", help="The b
     return table.AgentRow(row="" if got.startswith("already listed: ") else got, added=not got.startswith("already listed: "), agent=agent_id, file=str(path))
 
 
-@native("beads agents list", writes=False, replaces=("hz-agent",), help=H(
+@native("work agents list", writes=False, replaces=("hz-agent",), help=H(
     "Agent routes and explicit local reports from the last ten minutes.",
     "Use before messaging, resuming or replacing an agent.",
     "nothing (read-only).",
@@ -76,7 +76,7 @@ def beads_agents_list() -> table.AgentRows:
     return table.AgentRows(rows=table.rows(path) if path.is_file() else [], file=str(path), agents=workers)
 
 
-@native("beads agents report", writes=True, help=H(
+@native("work agents report", writes=True, help=H(
     "Report one worker's current state and activity on this machine.",
     "Use at start, on changes and at least once every ten minutes while working. Send the complete report each time.",
     "replaces this agent's report in the local project journal. Keeps at most 64 agents. No routing table or tracker edits.",

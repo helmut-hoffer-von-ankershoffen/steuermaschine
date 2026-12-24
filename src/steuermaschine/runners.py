@@ -425,9 +425,15 @@ def host_state(host: Host, jobs: list[JobNow]) -> str:
     if host.availability == "gated":
         return "waiting: " + " · ".join(host.reasons) + note
     if host.availability == "busy":
-        running = ", ".join(f"{j.job} ({'#' + str(j.pr) if j.pr else j.branch}) {j.elapsed_minutes:.0f} min" for j in jobs)
+        running = ", ".join([*(f"{j.job} ({'#' + str(j.pr) if j.pr else j.branch}) {j.elapsed_minutes:.0f} min" for j in jobs), *elsewhere(host, jobs)])
         return f"busy {host.busy_slots}/{host.slots}" + (f": {running}" if running else "") + note
     return ("idle" if host.availability == "idle" else "online (gates unknown)") + note
+
+
+def elsewhere(host: Host, jobs: list[JobNow]) -> list[str]:
+    """The jobs a VM of HOST names itself that are not among JOBS: another of our repositories has the slot."""
+    known = {str(j.run) for j in jobs}
+    return [f"{v.job.split('  ')[0]} (another repository)" for v in host.vms if (run := re.search(r"  run (\d+)$", v.job)) and run[1] not in known]
 
 
 def _wait(w: Wait) -> str:
@@ -912,7 +918,8 @@ def availability(host: Host, view: RunnersView) -> Host:
     host.jobs_24h, host.failed_24h = len(own), sum(j.conclusion == "failure" for j in own)
     host.minutes_24h = round(sum(j.minutes for j in own), 1)
     host.runners_online = sum(r.status == "online" for r in view.runners if host.label and r.host == host.label)
-    host.busy_slots = sum(bool(v.job) for v in host.vms)
+    taken = {j.runner for j in view.jobs_now}  # a VM names its job a moment after GitHub does
+    host.busy_slots = sum(bool(v.job) or v.name in taken for v in host.vms)
     if host.error or host.supervisor != "up":
         host.availability = "offline"
         host.reasons = [f"not read: {host.error}" if host.error else "supervisor down"]

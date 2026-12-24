@@ -378,7 +378,7 @@ def main_hold(q: Any, item: dict[str, Any], info: dict[str, Any] | None = None) 
             return f"{MAIN_RUNS} {pending.get('databaseId')} {where} main's tip {str(pending.get('headSha'))[:8]} has not completed; arming waits for it ({waits})"
         why = main_red.hold(q, item)
         return f"{why} ({q.main_tip.LAST[-1].line()})" if why and q.main_tip.LAST else why
-    if state == "red" and not q.main_checkpoint.permits(q.state_path(), q.load().get("main_failure", {})) and not q.later_main_passes() and not q.restored_by_rerun():
+    if state == "red" and not q.later_main_passes() and not q.restored_by_rerun():
         if q.red_main_fixes([item]) or q.fix_forward_ready([item]) or q.red_main_exceptions([item]):
             return ""
         why = main_red.hold(q, item)  # the operator's recorded main-red override lifts this rule only (main_red.py)

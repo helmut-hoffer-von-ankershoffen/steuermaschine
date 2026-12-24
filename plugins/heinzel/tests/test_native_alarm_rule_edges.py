@@ -18,7 +18,3 @@ def test_commit_statuses_and_unfinished_runs_have_one_word_each():
     assert rules.check_result({"state": "EXPECTED"}) == "PENDING" and rules.check_result({"state": "SUCCESS"}) == "SUCCESS"
     assert rules.check_result({"state": "FAILURE"}) == "FAILURE" and rules.check_result({"state": ""}) == "PENDING"
     assert rules.check_result({"status": "IN_PROGRESS"}) == "PENDING"
-
-
-def test_a_slot_size_answer_that_is_not_a_table_raises_no_alarm():
-    assert rules.slot_fill_alarm(None) is None and rules.slot_fill_alarm("boom") is None

@@ -149,6 +149,21 @@ def test_the_resolver_names_one_match_several_or_a_close_one_and_never_runs():
     assert invoke(rt(), ["zzzzzz"]).exit_code == 2
 
 
+def test_a_name_that_is_gone_answers_with_the_command_that_does_it_today(monkeypatch):
+    monkeypatch.setattr(area, "RENAMES", [Renamed("crate", "stuff", stub=False), Renamed("stuff fill", "stuff put", stub=False)])
+    for typed, says in ((["crate", "list"], "No such command 'crate'. Did you mean: sm stuff\n"), (["stuff", "fill", "x"], "'fill'. Did you mean: sm stuff put ITEM\n")):
+        out = invoke(rt(), typed)
+        assert out.exit_code == 2 and out.stdout == "" and says in out.stderr
+    assert "stuff put" not in invoke(rt(), ["fill"]).stderr  # only below its own group
+
+
+def test_a_name_that_nothing_replaces_suggests_no_other_command_of_that_name(monkeypatch):
+    assert "Did you mean: sm box plumbing" in invoke(rt(), ["stuff", "plumbing"]).stderr
+    monkeypatch.setattr(area, "RENAMES", [Renamed("stuff plumbing", "", stub=False)])
+    out = invoke(rt(), ["stuff", "plumbing"])
+    assert out.exit_code == 2 and "No such command 'plumbing'." in out.stderr and "Did you mean" not in out.stderr
+
+
 def test_root_help_follows_the_contract_and_the_lint_checks_it():
     out = invoke(rt(), ["-h"]).stdout
     assert out.startswith("sm (steuermaschine)") and "Do what NEXT says" in out and "sm stuff list|put" in out and "ITEM" in out

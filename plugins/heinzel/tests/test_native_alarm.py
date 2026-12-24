@@ -29,13 +29,13 @@ RETIRED_REHEARSE_WORDS = [("; the rehearse step status --json", "; a retired reh
 
 
 def in_sm_words(value):
-    """An old result as the native rules spell it. The one place the sweep cannot know: the slots line of the hourly table."""
+    """An old result as the native rules spell it."""
     if isinstance(value, dict):
         return {k: in_sm_words(v) for k, v in value.items()}
     if isinstance(value, list):
         return [in_sm_words(v) for v in value]
     if isinstance(value, str):
-        swept = legacy.sweep(value, ROWS).replace("next admission; sm status", "next admission; sm status slots")
+        swept = legacy.sweep(value, ROWS)
         for old, new in RETIRED_REHEARSE_WORDS:  # `sm release rehearse` is deleted: its alarms no longer name it
             swept = swept.replace(old, new)
         return swept
@@ -43,7 +43,7 @@ def in_sm_words(value):
 
 
 def test_every_rule_answers_as_the_old_tool_did():
-    assert len(RECORDED) == len(alarm_cases.CASES) >= 29
+    assert len(RECORDED) == len(alarm_cases.CASES) >= 23
     for row, (name, args, kwargs) in zip(RECORDED, alarm_cases.CASES, strict=True):
         mine = alarm_cases.call(rules, name, args, kwargs)
         assert mine == in_sm_words(row["result"]), (row["case"], name)
@@ -52,8 +52,7 @@ def test_every_rule_answers_as_the_old_tool_did():
 
 def test_the_recorded_cases_cover_every_alarm_class():
     texts = json.dumps(RECORDED)
-    for word in ("STALL #801 BLOCKED with green checks for 277 min", "MAIN RED run 5", "CANDIDATE release/v0.9.40 CI run 5", "ADMISSION blocked by 2",
-                 "ADMISSION idle", "REGISTRY focused slots", "paused for", "unfinished, receipt unchanged"):
+    for word in ("STALL #801 BLOCKED with green checks for 277 min", "MAIN RED run 5", "CANDIDATE release/v0.9.40 CI run 5", "paused for", "unfinished, receipt unchanged"):
         assert word in texts, word
 
 
@@ -67,11 +66,11 @@ def test_merged_keeps_first_seen_and_ack_and_drops_what_only_the_watch_recorded_
     recorded = {"stall:801": {"cls": "ALERT", "text": "old", "first": 100.0, "acked": True, "sources": ["watch", "queue"]},
                 "main-red:5": {"cls": "ALERT", "text": "MAIN RED run 5", "first": 50.0, "sources": ["watch"]},
                 "candidate:0.9.40": {"cls": "WARN", "text": "web-2 is slow", "first": 70.0, "sources": ["manual"]}}
-    found = [rules.alarm("ALERT", "stall:801", "STALL #801 now"), rules.alarm("WARN", "registry-slots", "REGISTRY low")]
+    found = [rules.alarm("ALERT", "stall:801", "STALL #801 now"), rules.alarm("WARN", "release:0.9.41", "RELEASE low")]
     rows = {r["key"]: r for r in watch.merged(found, recorded, NOW)}
-    assert set(rows) == {"stall:801", "registry-slots", "candidate:0.9.40"}
+    assert set(rows) == {"stall:801", "release:0.9.41", "candidate:0.9.40"}
     assert rows["stall:801"]["first"] == 100.0 and rows["stall:801"]["acked"] and not rows["stall:801"]["new"] and rows["stall:801"]["text"] == "STALL #801 now"
-    assert rows["registry-slots"]["new"] and rows["registry-slots"]["first"] == NOW
+    assert rows["release:0.9.41"]["new"] and rows["release:0.9.41"]["first"] == NOW
 
 
 def world_for(tmp_path, commands):
@@ -84,12 +83,11 @@ def world_for(tmp_path, commands):
     return state, Runtime(Project(name="t", plugin="heinzel", root=Path("."), plugins=["heinzel"], allow_unreviewed=True), stack, settings, _providers=providers)
 
 
-def scripted(runs=(), main_runs=(), variables=()):
+def scripted(runs=(), main_runs=()):
     c = FakeCommands()
     c.on(["gh", "run", "list", "-R", "helmut-hoffer-von-ankershoffen/heinzel", "-L", "100"], Result(0, json.dumps(list(runs))))
     c.on(["gh", "run", "list", "-R", "helmut-hoffer-von-ankershoffen/heinzel", "--workflow"], Result(0, json.dumps(list(main_runs))))
     c.on(["gh", "api", "repos/helmut-hoffer-von-ankershoffen/heinzel/actions/variables/CHANNEL_FILE"], Result(1, "", "gh: Not Found (HTTP 404)"))  # off
-    c.on(["gh", "api", "repos/helmut-hoffer-von-ankershoffen/heinzel/actions/variables?per_page=100"], Result(0, json.dumps({"variables": list(variables)})))
     c.on(["gh", "api", "repos/helmut-hoffer-von-ankershoffen/heinzel/actions/runs/5/jobs?per_page=100"], Result(0, json.dumps({"jobs": alarm_cases.JOBS["5"]})))
     c.on(["ps"], Result(0, "  1 01:00 /sbin/launchd\n"))
     c.on(["gh", "api", "repos/helmut-hoffer-von-ankershoffen/heinzel/releases/latest"], Result(0, json.dumps({"tag_name": "v0.9.40"})))
@@ -107,20 +105,17 @@ def test_check_with_nothing_wrong_prints_ok_and_reads_only(tmp_path):
     assert list(state.iterdir()) == []  # nothing was written
 
 
-def test_check_names_a_red_main_and_low_slots_exits_3_and_lists_what_others_recorded(tmp_path):
-    commands = scripted(main_runs=[{"databaseId": 5, "headSha": "f19a3782232cb24b", "conclusion": "failure"}],
-                        variables=[{"name": "FOCUSED_CI_PLANS", "value": "x" * 48000}, *({"name": f"FOCUSED_CI_PLANS_V2_{i}", "value": "x" * 39900} for i in range(4))])
+def test_check_names_a_red_main_exits_3_and_lists_what_others_recorded(tmp_path):
+    commands = scripted(main_runs=[{"databaseId": 5, "headSha": "f19a3782232cb24b", "conclusion": "failure"}])
     state, rt = world_for(tmp_path, commands)
     (state / "alarm.json").write_text(json.dumps({"stall:801": {"cls": "ALERT", "text": "STALL #801 unmerged; hz-queue why", "first": NOW - 600, "acked": True, "sources": ["queue"]}}))
     out = invoke(rt, ["alarm", "check"])
     lines = out.stdout.splitlines()
     assert out.exit_code == 3, out
     assert lines[0] == "ALERT MAIN RED run 5 at f19a3782: web-2 (ubuntu-24.04); sm why 5 [new; key main-red:5]"
-    assert lines[1].startswith("WARN REGISTRY focused slot over 85%: PLANS_V2_3 99%") and lines[1].endswith("[new; key registry-slot-fill]")
-    assert lines[2].startswith("WARN REGISTRY focused slots have 1552 B free (< 4000)") and lines[2].endswith("sm status slots [new; key registry-slots]")
-    assert lines[3].startswith("ACKED STALL #801 unmerged; sm why [since ") and lines[3].endswith("; key stall:801]")
+    assert lines[1].startswith("ACKED STALL #801 unmerged; sm why [since ") and lines[1].endswith("; key stall:801]")
     doc = alarm_mod.Alarms.model_validate_json(invoke(rt, ["--format", "json", "alarm", "check"]).stdout)
-    assert doc.checked and [a.key for a in doc.alarms] == ["main-red:5", "registry-slot-fill", "registry-slots", "stall:801"] and doc.alarms[3].first_seen.startswith("20")
+    assert doc.checked and [a.key for a in doc.alarms] == ["main-red:5", "stall:801"] and doc.alarms[1].first_seen.startswith("20")
 
 
 def test_a_blind_check_is_a_warning_never_silence(tmp_path):

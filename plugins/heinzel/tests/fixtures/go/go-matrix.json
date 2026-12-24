@@ -45,7 +45,6 @@
    "procs": [],
    "receipts": [],
    "packets": [],
-   "slots": {},
    "mini": {
     "cli": "0.9.39",
     "live": null,
@@ -124,7 +123,6 @@
    "procs": [],
    "receipts": [],
    "packets": [],
-   "slots": {},
    "mini": {
     "cli": "0.9.39",
     "live": null,
@@ -203,7 +201,6 @@
    "procs": [],
    "receipts": [],
    "packets": [],
-   "slots": {},
    "mini": {
     "cli": "0.9.39",
     "live": null,
@@ -303,7 +300,6 @@
      "bead": null
     }
    ],
-   "slots": {},
    "mini": {
     "cli": "0.9.39",
     "live": null,
@@ -401,7 +397,6 @@
      "bead": null
     }
    ],
-   "slots": {},
    "mini": {
     "cli": "0.9.39",
     "live": null,
@@ -499,7 +494,6 @@
      "bead": null
     }
    ],
-   "slots": {},
    "mini": {
     "cli": "0.9.39",
     "live": null,
@@ -606,7 +600,6 @@
      "bead": null
     }
    ],
-   "slots": {},
    "mini": {
     "cli": "0.9.39",
     "live": null,
@@ -697,7 +690,6 @@
      "bead": null
     }
    ],
-   "slots": {},
    "mini": {
     "cli": "0.9.39",
     "live": null,
@@ -819,7 +811,6 @@
      "bead": null
     }
    ],
-   "slots": {},
    "mini": {
     "cli": "0.9.39",
     "live": null,
@@ -919,7 +910,6 @@
      "bead": null
     }
    ],
-   "slots": {},
    "mini": {
     "cli": "0.9.39",
     "live": null,
@@ -1017,7 +1007,6 @@
      "bead": null
     }
    ],
-   "slots": {},
    "mini": {
     "cli": "0.9.39",
     "live": null,
@@ -1117,7 +1106,6 @@
      "bead": null
     }
    ],
-   "slots": {},
    "mini": {
     "cli": "0.9.39",
     "live": null,
@@ -1236,7 +1224,6 @@
      "bead": null
     }
    ],
-   "slots": {},
    "mini": {
     "cli": "0.9.39",
     "live": null,
@@ -1354,7 +1341,6 @@
      "bead": null
     }
    ],
-   "slots": {},
    "mini": {
     "cli": "0.9.39",
     "live": null,
@@ -1452,7 +1438,6 @@
      "bead": null
     }
    ],
-   "slots": {},
    "mini": {
     "cli": "0.9.39",
     "live": null,
@@ -1547,7 +1532,6 @@
    "procs": [],
    "receipts": [],
    "packets": [],
-   "slots": {},
    "mini": {
     "cli": "0.9.39",
     "live": null,
@@ -1646,7 +1630,6 @@
    "procs": [],
    "receipts": [],
    "packets": [],
-   "slots": {},
    "mini": {
     "cli": "0.9.39",
     "live": null,
@@ -1745,7 +1728,6 @@
    "procs": [],
    "receipts": [],
    "packets": [],
-   "slots": {},
    "mini": {
     "cli": "0.9.39",
     "live": null,
@@ -1840,7 +1822,6 @@
    "procs": [],
    "receipts": [],
    "packets": [],
-   "slots": {},
    "mini": {
     "cli": "0.9.39",
     "live": null,
@@ -1967,7 +1948,6 @@
    "procs": [],
    "receipts": [],
    "packets": [],
-   "slots": {},
    "mini": {
     "cli": "0.9.39",
     "live": null,
@@ -2089,7 +2069,6 @@
    "procs": [],
    "receipts": [],
    "packets": [],
-   "slots": {},
    "mini": {
     "cli": "0.9.39",
     "live": null,
@@ -2195,7 +2174,6 @@
    "procs": [],
    "receipts": [],
    "packets": [],
-   "slots": {},
    "mini": {
     "cli": "0.9.39",
     "live": null,
@@ -2299,7 +2277,6 @@
    "procs": [],
    "receipts": [],
    "packets": [],
-   "slots": {},
    "mini": {
     "cli": "0.9.39",
     "live": null,
@@ -2389,7 +2366,6 @@
    "procs": [],
    "receipts": [],
    "packets": [],
-   "slots": {},
    "mini": {
     "cli": "0.9.39",
     "live": null,
@@ -2484,7 +2460,6 @@
    "procs": [],
    "receipts": [],
    "packets": [],
-   "slots": {},
    "mini": {
     "cli": "0.9.39",
     "live": null,
@@ -2565,7 +2540,6 @@
    "procs": [],
    "receipts": [],
    "packets": [],
-   "slots": {},
    "mini": {
     "cli": "0.9.39",
     "live": null,
@@ -2637,9 +2611,6 @@
    "packets": {
     "unknown": "boom"
    },
-   "slots": {
-    "unknown": "boom"
-   },
    "mini": {
     "unknown": "boom"
    },
@@ -2673,7 +2644,6 @@
     "procs: boom",
     "receipts: boom",
     "packets: boom",
-    "slots: boom",
     "mini: boom",
     "tools: boom",
     "since_tag: boom"
@@ -2684,7 +2654,7 @@
     "candidate: none"
    ]
   },
-  "text": "PHASE    idle: main CI state unknown\nNEXT     nothing runnable now\nWAITING  new work: nothing is in the ship pipeline\nSTATE    main: unknown: boom\n         candidate: none\nUNKNOWN  main: boom\n         remote_heads: boom\n         runs: boom\n         prs: boom\n         releases: boom\n         queue: boom\n         train: boom\n         release: boom\n         holds: boom\n         procs: boom\n         receipts: boom\n         packets: boom\n         slots: boom\n         mini: boom\n         tools: boom\n         since_tag: boom"
+  "text": "PHASE    idle: main CI state unknown\nNEXT     nothing runnable now\nWAITING  new work: nothing is in the ship pipeline\nSTATE    main: unknown: boom\n         candidate: none\nUNKNOWN  main: boom\n         remote_heads: boom\n         runs: boom\n         prs: boom\n         releases: boom\n         queue: boom\n         train: boom\n         release: boom\n         holds: boom\n         procs: boom\n         receipts: boom\n         packets: boom\n         mini: boom\n         tools: boom\n         since_tag: boom"
  },
  {
   "now": 1800000000,
@@ -2723,9 +2693,6 @@
     "unknown": "gh exited 1: rate limit"
    },
    "packets": {
-    "unknown": "gh exited 1: rate limit"
-   },
-   "slots": {
     "unknown": "gh exited 1: rate limit"
    },
    "mini": {
@@ -2770,7 +2737,6 @@
     "procs: gh exited 1: rate limit",
     "receipts: gh exited 1: rate limit",
     "packets: gh exited 1: rate limit",
-    "slots: gh exited 1: rate limit",
     "mini: gh exited 1: rate limit",
     "tools: gh exited 1: rate limit",
     "alarms: gh exited 1: rate limit",
@@ -2784,7 +2750,7 @@
     "candidate: none"
    ]
   },
-  "text": "PHASE    idle: main CI state unknown\nNEXT     nothing runnable now\nWAITING  new work: nothing is in the ship pipeline\nSTATE    main: unknown: gh exited 1: rate limit\n         candidate: none\nUNKNOWN  main: gh exited 1: rate limit\n         remote_heads: gh exited 1: rate limit\n         runs: gh exited 1: rate limit\n         prs: gh exited 1: rate limit\n         releases: gh exited 1: rate limit\n         queue: gh exited 1: rate limit\n         train: gh exited 1: rate limit\n         release: gh exited 1: rate limit\n         holds: gh exited 1: rate limit\n         procs: gh exited 1: rate limit\n         receipts: gh exited 1: rate limit\n         packets: gh exited 1: rate limit\n         slots: gh exited 1: rate limit\n         mini: gh exited 1: rate limit\n         tools: gh exited 1: rate limit\n         alarms: gh exited 1: rate limit\n         rehearse: gh exited 1: rate limit\n         focus: gh exited 1: rate limit\n         since_tag: needs main and the latest release"
+  "text": "PHASE    idle: main CI state unknown\nNEXT     nothing runnable now\nWAITING  new work: nothing is in the ship pipeline\nSTATE    main: unknown: gh exited 1: rate limit\n         candidate: none\nUNKNOWN  main: gh exited 1: rate limit\n         remote_heads: gh exited 1: rate limit\n         runs: gh exited 1: rate limit\n         prs: gh exited 1: rate limit\n         releases: gh exited 1: rate limit\n         queue: gh exited 1: rate limit\n         train: gh exited 1: rate limit\n         release: gh exited 1: rate limit\n         holds: gh exited 1: rate limit\n         procs: gh exited 1: rate limit\n         receipts: gh exited 1: rate limit\n         packets: gh exited 1: rate limit\n         mini: gh exited 1: rate limit\n         tools: gh exited 1: rate limit\n         alarms: gh exited 1: rate limit\n         rehearse: gh exited 1: rate limit\n         focus: gh exited 1: rate limit\n         since_tag: needs main and the latest release"
  },
  {
   "now": 1800000000,
@@ -2884,7 +2850,6 @@
      "bead": null
     }
    ],
-   "slots": {},
    "mini": {
     "cli": "0.9.39",
     "live": null,
@@ -2981,7 +2946,6 @@
    "procs": [],
    "receipts": [],
    "packets": [],
-   "slots": {},
    "mini": {
     "cli": "0.9.39",
     "live": null,
@@ -3060,7 +3024,6 @@
    "procs": [],
    "receipts": [],
    "packets": [],
-   "slots": {},
    "mini": {
     "cli": "0.9.39",
     "live": null,
@@ -3153,7 +3116,6 @@
    "procs": [],
    "receipts": [],
    "packets": [],
-   "slots": {},
    "mini": {
     "cli": "0.9.39",
     "live": null,
@@ -3243,7 +3205,6 @@
    "procs": [],
    "receipts": [],
    "packets": [],
-   "slots": {},
    "mini": {
     "cli": "0.9.39",
     "live": null,
@@ -3333,7 +3294,6 @@
    "procs": [],
    "receipts": [],
    "packets": [],
-   "slots": {},
    "mini": {
     "cli": "0.9.39",
     "live": null,
@@ -3423,7 +3383,6 @@
    "procs": [],
    "receipts": [],
    "packets": [],
-   "slots": {},
    "mini": {
     "cli": "0.9.39",
     "live": null,
@@ -3513,7 +3472,6 @@
    "procs": [],
    "receipts": [],
    "packets": [],
-   "slots": {},
    "mini": {
     "cli": "0.9.39",
     "live": null,
@@ -3622,7 +3580,6 @@
    "procs": [],
    "receipts": [],
    "packets": [],
-   "slots": {},
    "mini": {
     "cli": "0.9.39",
     "live": null,
@@ -3710,7 +3667,6 @@
    "procs": [],
    "receipts": [],
    "packets": [],
-   "slots": {},
    "mini": {
     "cli": "0.9.39",
     "live": null,
@@ -3732,12 +3688,6 @@
      "text": "MAIN RED run 9",
      "acked": false,
      "first": 1
-    },
-    "slots": {
-     "cls": "WARN",
-     "text": "slots low",
-     "acked": false,
-     "first": 0
     },
     "old": {
      "cls": "ALERT",
@@ -3818,7 +3768,6 @@
    "procs": [],
    "receipts": [],
    "packets": [],
-   "slots": {},
    "mini": {
     "cli": "0.9.39",
     "live": null,
@@ -3923,7 +3872,6 @@
    "procs": [],
    "receipts": [],
    "packets": [],
-   "slots": {},
    "mini": {
     "cli": "0.9.39",
     "live": null,
@@ -4023,7 +3971,6 @@
    "procs": [],
    "receipts": [],
    "packets": [],
-   "slots": {},
    "mini": {
     "cli": "0.9.39",
     "live": null,
@@ -4123,7 +4070,6 @@
      "expected_remote_head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
     }
    ],
-   "slots": {},
    "mini": {
     "cli": "0.9.39",
     "live": null,
@@ -4224,7 +4170,6 @@
      ]
     }
    ],
-   "slots": {},
    "mini": {
     "cli": "0.9.39",
     "live": null,
@@ -4322,7 +4267,6 @@
      "bead": null
     }
    ],
-   "slots": {},
    "mini": {
     "cli": "0.9.39",
     "live": null,
@@ -4401,7 +4345,6 @@
    "procs": [],
    "receipts": [],
    "packets": [],
-   "slots": {},
    "mini": {
     "cli": "0.9.39",
     "live": null,
@@ -4482,7 +4425,6 @@
    "procs": [],
    "receipts": [],
    "packets": [],
-   "slots": {},
    "mini": {
     "cli": "0.9.39",
     "live": null,
@@ -4594,7 +4536,6 @@
    "procs": [],
    "receipts": [],
    "packets": [],
-   "slots": {},
    "mini": {
     "cli": "0.9.39",
     "live": null,
@@ -4698,7 +4639,6 @@
    "procs": [],
    "receipts": [],
    "packets": [],
-   "slots": {},
    "mini": {
     "cli": "0.9.39",
     "live": null,
@@ -4801,7 +4741,6 @@
    "procs": [],
    "receipts": [],
    "packets": [],
-   "slots": {},
    "mini": {
     "cli": "0.9.39",
     "live": null,
@@ -4914,7 +4853,6 @@
      "bead": null
     }
    ],
-   "slots": {},
    "mini": {
     "cli": "0.9.39",
     "live": null,
@@ -5027,7 +4965,6 @@
      "bead": null
     }
    ],
-   "slots": {},
    "mini": {
     "cli": "0.9.39",
     "live": null,
@@ -5142,7 +5079,6 @@
      "bead": null
     }
    ],
-   "slots": {},
    "mini": {
     "cli": "0.9.39",
     "live": null,
@@ -5238,7 +5174,6 @@
     "f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0"
    ],
    "packets": [],
-   "slots": {},
    "mini": {
     "cli": "0.9.39",
     "live": null,
@@ -5348,7 +5283,6 @@
    "procs": [],
    "receipts": [],
    "packets": [],
-   "slots": {},
    "mini": {
     "cli": "0.9.39",
     "live": null,
@@ -5458,7 +5392,6 @@
    "procs": [],
    "receipts": [],
    "packets": [],
-   "slots": {},
    "mini": {
     "cli": "0.9.39",
     "live": null,
@@ -5572,7 +5505,6 @@
    "procs": [],
    "receipts": [],
    "packets": [],
-   "slots": {},
    "mini": {
     "cli": "0.9.39",
     "live": null,
@@ -5666,7 +5598,6 @@
    "procs": [],
    "receipts": [],
    "packets": [],
-   "slots": {},
    "mini": {
     "cli": "0.9.39",
     "live": null,
@@ -5768,7 +5699,6 @@
    "procs": [],
    "receipts": [],
    "packets": [],
-   "slots": {},
    "mini": {
     "cli": "0.9.39",
     "live": null,
@@ -5868,7 +5798,6 @@
    "procs": [],
    "receipts": [],
    "packets": [],
-   "slots": {},
    "mini": {
     "cli": "0.9.40",
     "live": null,
@@ -5982,7 +5911,6 @@
    "procs": [],
    "receipts": [],
    "packets": [],
-   "slots": {},
    "mini": {
     "cli": "0.9.39",
     "live": null,
@@ -6078,7 +6006,6 @@
    "procs": [],
    "receipts": [],
    "packets": [],
-   "slots": {},
    "mini": {
     "cli": "0.9.39",
     "live": null,
@@ -6189,7 +6116,6 @@
    "procs": [],
    "receipts": [],
    "packets": [],
-   "slots": {},
    "mini": {
     "cli": "0.9.39",
     "live": null,

@@ -6,7 +6,7 @@ The rules are `tasks_lib/schema.py`, the repairs `tasks_lib/repair.py`, the comm
 verify|lint|backfill|schema`. A bead whose metadata `schema` is older than the file's fails lint (rule `schema`).
 
 Implementation notes (where the code differs from or adds to the design below)
-- Labels `merged-N` and `released-vX.Y.Z` (written by `sm beads stamp`) are allowed besides the Issues label.
+- Labels `merged-N` and `released-vX.Y.Z` (written by `sm work stamp`) are allowed besides the Issues label.
 - `-TAG` arguments of `sm work set` and `sm work triage` follow `--` (`sm work set ID -- +ui -web`).
 - The agent name is `--as NAME` or `SM_AGENT`; `coordinator` may set `phase=ready`. Codex agents pass `--by codex`.
 - A human on a terminal is refused like an agent (no prompts yet).
@@ -150,8 +150,14 @@ Waiting (why it does not move; removed when no longer true):
 | `blocked` | Blocked by something that is not a bead: vendor, App Review, outage. Bead-to-bead blocking is a dependency. |
 
 Not labels, because the fact lives elsewhere: release (`target`), owner ask or report (`via=owner`), parked
-(`bd defer`), deadline (`due_at`), merged and waiting for release (`phase:shipped`). The Issues plugin's own label
-(`heinzel-issues` by default) is the one extra label allowed.
+(`bd defer`), deadline (`due_at`), merged and waiting for release (`phase:shipped`). The extra labels allowed are the
+Issues plugin's own (`heinzel-issues` by default) and the three of the owner's board in hz:
+
+| Label | Meaning |
+| --- | --- |
+| `from-hz` | Sent from hz. Never called stale, never closed by a sweep. What it lacks (kind, size, area, ...) is one warning for all such beads together, not a finding per bead: the owner writes a sentence, the coordinator fills in the fields. |
+| `wish` | A wish of the owner, not a bug |
+| `next` | The owner wants this one next. Within its priority it goes before everything else, the oldest `next_at` first (`sm work list ready`, `sm work refill`, `sm next`, the export's `ready`). |
 
 ### 2.3 Priority (all beads) and severity (bugs)
 
@@ -187,13 +193,14 @@ The editable keys each hold one value. SM also records the assignment time autom
 | `by` | What kind of author | `human`, `claude`, `codex`, `heinzel` (an agent inside hz), `script` | `sm work add`, detected |
 | `via` | Through which channel | `owner` (an owner message), `hz-issues` (the Issues plugin in hz), `work` (found while building, testing or using it), `review` (a PR review), `sweep` (a planned audit), `ci` (a detector, gate or release check) | filer |
 | `source` | Where a reader can open the origin | URL, bead id, `path:line`, ADR id, or `owner 2026-11-28 20:52` | filer; required unless `via` is `hz-issues` |
+| `next_at` | When the owner asked for it next | UTC time, `2026-12-24T15:40:00Z` | the board; `sm work set ID +next` fills it in, `-next` removes it |
 | `found_in` | The version it refers to. Bug: seen in it. Anything else: missing in it. | one version | filer; default the newest release, printed; never changed |
 | `confirmed_in` | Bugs: the newest version it was made to happen in | one version | `sm work confirm` |
 | `target` | Where we plan to ship it | one version; absent = unscheduled | coordinator |
 | `fixed_in` | Which release contains the change | one version | `sm` at merge |
 | `verified_in` | Where the fix or feature was seen working after release | one version, not before `fixed_in` | `sm work verify` |
 | `inferred` | Which fields the backfill or the hz form guessed | comma list of field names, or `incomplete` (4.3) | backfill, plugin; shortened as a checker confirms |
-| `worktree` | Where the bead is being worked on: machine and directory | `<host>:<absolute path>`, host the short hostname (`mini:/Users/me/Code/heinzel-logo`); only in phase `building` and `review` | `sm work brief TOPIC BRANCH --bead ID`, `sm beads tasks claim ID AGENT --worktree PATH`, `sm ship WORKTREE --live` (bead in `building` or `review`), by hand `sm work set ID worktree=HOST:/PATH`; cleared by every move out of `building`/`review` (merged -> `shipped`, a move back, verify, done, a closing triage) |
+| `worktree` | Where the bead is being worked on: machine and directory | `<host>:<absolute path>`, host the short hostname (`mini:/Users/me/Code/heinzel-logo`); only in phase `building` and `review` | `sm work brief TOPIC BRANCH --bead ID`, `sm work claim ID AGENT --worktree PATH`, `sm ship WORKTREE --live` (bead in `building` or `review`), by hand `sm work set ID worktree=HOST:/PATH`; cleared by every move out of `building`/`review` (merged -> `shipped`, a move back, verify, done, a closing triage) |
 
 `worktree` never goes stale: only the two phases in which somebody works on the bead keep it (`worktree_phases`
 in the vocabulary), and each command that moves the bead elsewhere unsets it in the same `bd update`.
@@ -333,8 +340,7 @@ plugin; the Issues plugin vendors an exported copy with the same schema version.
 
 ### 4.1 `sm work add`
 
-Today `Tracker.add` in `tasks_lib/beads.py` is the only `bd create` in `sm` (the flaky detector in
-`merge_ledger.py` calls it too): every flag is optional, priority defaults to 2, type to `task`, `--ask` adds the
+Today `Tracker.add` in `tasks_lib/beads.py` is the only `bd create` in `sm`: every flag is optional, priority defaults to 2, type to `task`, `--ask` adds the
 label `owner-ask`, `--due` writes a `due-*` label.
 
 ```

@@ -56,8 +56,8 @@ TRAPS = {
     "runner_lost": "runner-lost is read from GitHub's annotation on a self-hosted runner, never from a missing log: a main run (also "
                    "while a release candidate holds main) gets ONE automatic rerun (sm queue why); a release/* or PR run gets none; "
                    "a second loss is never rerun: the runner host needs a look.",
-    "merge_rerun": "Merge tier (Core ADR 0149): a rerun of a red PR or main run is a valid repair, and a pass after it is filed as a "
-                   "flaky bead (sm ci flake-ledger). Read the log when it fails again; release/* keeps the first-attempt rule.",
+    "merge_rerun": "Merge tier (Core ADR 0149): a rerun of a red PR or main run is a valid repair, and a pass after it counts. "
+                   "Read the log when it fails again; release/* keeps the first-attempt rule.",
     "blocked": "BLOCKED with every check green: merge-gate and coverage-floor are attached by SHA to another check suite. "
                "Close/reopen and judge reruns do not fix it: new head.",
     "attached": "A check posted by another check suite has no job to rerun: it is judged again only for a new head.",

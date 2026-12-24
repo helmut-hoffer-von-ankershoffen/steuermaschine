@@ -12,6 +12,7 @@ The contract (text and --json carry the same fields):
 
 from __future__ import annotations
 
+import os
 from typing import Any
 
 from . import GO_SCHEMA, PROG
@@ -53,6 +54,12 @@ def _kinds(store: Any) -> list[str]:
     return [p.name for p in (root / "state").iterdir() if p.is_dir()] if root and (root / "state").is_dir() else []
 
 
+def focus_list(store: Any) -> dict[str, Any]:
+    """The declared critical path, without an entry whose worktree is gone: it was merged or given up, and nothing ships from it."""
+    data = store.load("focus", "list") or {}
+    return {key: entry for key, entry in data.items() if not str(key).startswith(("/", "~")) or os.path.isdir(os.path.expanduser(key))}
+
+
 def alarms(store: Any, plugin: Any, providers: Any, settings: Any, now: float, stall_minutes: float) -> list[dict[str, Any]]:
     found: list[Alarm] = []
     for s in run_states(store):
@@ -74,7 +81,7 @@ def compute(project: Any, store: Any, plugin: Any, providers: Any, settings: Any
     for a in alarm_rows:
         if a["level"] == "alert" and not a["acked"]:
             items.append(GoItem(0, f"ALERT {a['key']}: {a['text']}", a["next"] or f"{PROG} alarm list", trap=f"Acknowledge once you act on it: {PROG} alarm ack {a['key']}"))
-    focus = ro.load("focus", "list") or {}
+    focus = focus_list(ro)
     states = run_states(ro)
     counts: dict[str, int] = {}
     for s in states:

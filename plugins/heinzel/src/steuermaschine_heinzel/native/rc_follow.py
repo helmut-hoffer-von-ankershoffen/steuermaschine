@@ -39,7 +39,7 @@ from steuermaschine.engine import Refuse, Wait
 from steuermaschine.github import Gh
 from steuermaschine.helpdoc import H
 from steuermaschine.models import Model
-from steuermaschine.native import live_changed, native, runtime, writers_paused
+from steuermaschine.native import native, runtime, state_moved, writers_paused
 from steuermaschine.protocols import Busy
 
 from .. import state as statedir
@@ -166,15 +166,13 @@ class Follower:
     def pause(self) -> Iterator[None]:
         """Wait without the writers' lock, so that the live sm can be switched, and end when it was (exit 75): the request
         stays open and the queue tick starts the follower of the new version. Not once the TestFlight step has begun: its
-        thread writes receipts under this very lock, so the switch waits for the publication (about 20 minutes)."""
-        if self.testflight.started:
-            yield
-            return
+        archive ends with this process, so this version follows the candidate to its publication. The step's thread takes
+        the lock for each receipt itself (`release_ios.Stage`)."""
         try:
             with writers_paused():
                 yield
         finally:  # first of all, also after a refusal: this version writes nothing any more
-            if live_changed():
+            if state_moved() and not self.testflight.started:
                 raise Wait(f"another sm is live now: this version stops following {self.tag}; its request stays open", "the queue tick, which starts the follower again")
 
     def refused(self, why: str) -> None:
@@ -276,7 +274,9 @@ class Follower:
                 with self.pause():
                     self.clock.sleep(POLL_SECONDS)
         finally:
-            for line in self.testflight.lines():
+            with writers_paused():  # Apple's processing may take an hour
+                lines = self.testflight.lines()
+            for line in lines:
                 self.say(line)
 
 

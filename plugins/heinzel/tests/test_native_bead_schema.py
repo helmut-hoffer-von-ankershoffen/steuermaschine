@@ -146,6 +146,86 @@ def test_warnings_and_beads_before_the_cut_over():
     assert rules(good(created_by="Somebody")) == ["origin"]
 
 
+# -- the owner's board in hz
+
+BOARD = {"labels": ["from-hz", "wish"], "comment_count": 0, "issue_type": "feature", "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z",
+         "metadata": {"schema": "1", "by": "claude", "via": "hz-issues", "found_in": "0.9.58"}}
+
+
+def test_what_the_owner_sent_from_hz_is_never_stale_and_its_gaps_are_one_warning_for_all():
+    old = good(id=P + "one", **BOARD)
+    bug = good(id=P + "two", **{**BOARD, "issue_type": "bug", "labels": ["from-hz", "bug", "phase:idea", "core", "needs-device"], "description": "It does not play"})
+    late = schema.Context(now=NOW + 90 * schema.DAY, rows={r["id"]: r for r in (old, bug)}, cutover=schema.stamp("2026-11-30T00:00:00Z") or 0, prefix=P)
+    assert [f.line() for row in (old, bug) for f in schema.lint(row, V, late)] == []
+    line = schema.gap_line([old, bug, good()], V, P)
+    assert line and line.level == "warn" and line.message == (
+        "2 from the owner's board lack a field: one kind, phase, size, repo, area; two size, area, severity, ## Steps to Reproduce, ## Expected, ## Actual")
+    assert schema.gap_line([good(), good(**{**BOARD, "status": "closed"})], V, P) is None
+    same = {**BOARD, "labels": ["phase:idea", "feature", "size:s", "core", "ui"]}
+    assert "unclear" in {f.rule for f in schema.lint(good(id=P + "ours", **same), V, late)}  # a bead of ours is asked for after 7 days
+
+
+def test_lint_says_the_gaps_once_and_never_as_an_error(tmp_path):
+    rows = [good(id=P + n, **BOARD) for n in ("one", "two", "six")]
+    out = run(tmp_path, world(rows), ["work", "lint"])
+    assert out.exit_code == 0 and len(out.stdout.splitlines()) == 1 and "3 from the owner's board lack a field" in out.stdout, out
+    assert run(tmp_path, world(rows), ["work", "lint", "--errors"]).stdout == ""
+
+
+def test_next_goes_first_within_its_priority_the_oldest_wish_first():
+    def row(name, priority, at=None):
+        return good(id=name, priority=priority, labels=["next"] if at is not None else [], metadata={"next_at": at} if at else {})
+
+    rows = [row("b", 1), row("a", 2), row("c", 2, "2026-12-24T15:00:00Z"), row("d", 2, "2026-12-24T15:00:00+01:00"), row("e", 2, ""), row("f", None), row("g", None, "")]
+    assert [r["id"] for r in schema.work_order(rows)] == ["b", "d", "c", "e", "a", "g", "f"]
+    assert [r["id"] for r in schema.work_order([row("low", 3), row("old", 1)])] == ["low", "old"]  # without a wish the tracker's own order stands
+
+
+def test_work_list_ready_follows_the_owners_order(tmp_path):
+    rows = [good(id=P + "top", priority=0), good(id=P + "old"), good(id=P + "his", labels=[*good()["labels"], "next"], metadata={**good()["metadata"], "next_at": "2026-12-24T15:00:00Z"})]
+    c = world(rows)
+    c.on(["bd", "ready"], ok(rows))
+    assert [line.split()[0] for line in run(tmp_path, c, ["work", "list", "ready"]).stdout.splitlines()] == ["top", "his", "old"]
+
+
+def test_set_next_writes_when_and_takes_it_away_again(tmp_path):
+    c = world([good()])
+    assert run(tmp_path, c, ["work", "set", "abc", "+next"]).exit_code == 0
+    (call,) = bd(c, "update")
+    assert "next" in call and any(x.startswith("next_at=20") and x.endswith("Z") for x in call)
+    c = world([good(labels=[*good()["labels"], "next"], metadata={**good()["metadata"], "next_at": "2026-12-24T15:00:00Z"})])
+    assert run(tmp_path, c, ["work", "set", "abc", "--", "-next"]).exit_code == 0
+    (call,) = bd(c, "update")
+    assert call[call.index("--unset-metadata") + 1] == "next_at"
+    assert "not a time with its zone" in run(tmp_path, world([good()]), ["work", "set", "abc", "next_at=tomorrow"]).stderr
+
+
+# -- how many bugs are open?
+
+def test_the_bug_line_counts_the_open_bugs_and_names_p0_and_p1():
+    rows = [good(id=P + "one", priority=0), good(id=P + "two", priority=1), good(id=P + "six", priority=1), good(id=P + "low"), good(id=P + "end", priority=0, status="closed"),
+            good(id=P + "his", labels=["from-hz"], priority=1), good(id=P + "wsh", labels=["from-hz", "wish"], priority=0), good(id=P + "job", labels=["chore"], issue_type="chore")]
+    assert schema.bug_line(rows, V, P) == "BUGS     5 open; P0 one; P1 two, six, his; sm work list bugs"
+    assert schema.bug_line([good()], V, P) == "BUGS     1 open; P0 none; P1 none; sm work list bugs" and schema.bug_line([], V, P) == "BUGS     none open"
+    assert "P1 b0, b1, b2, b3, b4, b5, b6, b7 and 2 more;" in schema.bug_line([good(id=f"{P}b{n}", priority=1) for n in range(10)], V, P)
+
+
+@pytest.mark.parametrize(("what", "shown"), [("bugs", ["abc"]), ("bug", ["abc"]), ("features", ["fea", "wsh"]), ("chores", [])])
+def test_work_list_takes_a_kind(tmp_path, what, shown):
+    c = world([good(), good(id=P + "fea", labels=["feature"], issue_type="feature"), good(id=P + "wsh", labels=["from-hz", "wish"], issue_type="task")])
+    out = run(tmp_path, c, ["work", "list", what])
+    assert out.exit_code == 0 and [line.split()[0] for line in out.stdout.splitlines()] == shown
+    assert all("--status" not in call for call in bd(c, "list"))
+
+
+def test_work_list_refuses_an_unknown_word_before_the_tracker_is_asked(tmp_path):
+    c = world([good()])
+    out = run(tmp_path, c, ["work", "list", "wishes"])
+    assert out.exit_code == 2 and "'wishes' names no beads; these words do: ready, all, bugs, features, open, in_progress, blocked, deferred, closed, pinned, hooked, documentation" in out.stderr
+    assert c.calls == []
+    assert run(tmp_path, c, ["work", "list", "open,blocked"]).exit_code == 0 and "open,blocked" in bd(c, "list")[0]
+
+
 # -- add
 
 def test_add_refuses_with_every_missing_field_at_once_and_creates_nothing(tmp_path):
@@ -169,6 +249,8 @@ def test_add_refuses_a_duplicate_title_unless_new_and_dry_run_creates_nothing(tm
     command = json.loads(dry.stdout)
     assert dry.exit_code == 0 and not bd(c, "create") and command[:2] == ["bd", "create"] and f"discovered-from:{P}abc" in command
     assert json.loads(command[command.index("--metadata") + 1]) == {"schema": "1", "by": "claude", "via": "work", "source": P + "abc", "found_in": "0.9.58"}
+    child = json.loads(run(tmp_path, c, [*args, "--new", "--dry-run", "--parent", "abc"]).stdout)
+    assert child[child.index("--parent"):][:3] == ["--parent", P + "abc", "--no-inherit-labels"]  # bd would add the epic's kind and size
     made = run(tmp_path, c, [*args, "--new", "--found-in", "main"])
     assert made.exit_code == 0 and "found in main@abcdef1" in made.stdout
 
@@ -353,6 +435,38 @@ def test_backfill_is_a_dry_run_unless_apply_and_rereads_each_bead_before_writing
     assert "phase:shipped" not in bd(c, "update")[1]
 
 
+def test_backfill_plans_without_the_trackers_lock_and_reads_again_only_what_changes(tmp_path):
+    """186 beads were read one by one under the lock to change 6 of them; a `sm ship` waited five minutes (24 December 2026)."""
+    from steuermaschine_heinzel.native.tasks_lib import sync
+
+    fine, held = {**good(), "metadata": {**good()["metadata"]}}, []
+    c = world([fine, OLD, SIZED], export=[])
+    answer = c.run
+
+    def run_(argv, **kwargs):
+        if argv[0] == "bd" and argv[1] in ("list", "export", "backup", "show", "update"):
+            held.append((argv[1], sync.writing()))
+        return answer(argv, **kwargs)
+
+    c.run = run_
+    applied = invoke(app_runtime(tmp_path, c, core_repo_dir=str(tmp_path / "core")), ["work", "backfill", "--apply"])
+    assert applied.exit_code == 0 and "wrote 2 of 3 beads" in applied.stdout
+    first = held.index(("backup", True))
+    assert {name for name, _ in held[:first]} == {"list", "export"} and not any(locked for _, locked in held[:first])
+    assert [x for x in held[first:] if x[0] in ("backup", "show", "update")] == [("backup", True), *[("show", True), ("update", True)] * 2]
+    c = world([fine])
+    assert "wrote 0 of 1 beads" in invoke(app_runtime(tmp_path, c, core_repo_dir=str(tmp_path / "core")), ["work", "backfill", "--apply"]).stdout and not bd(c, "backup")
+
+
+@pytest.mark.parametrize(("said", "told"), [
+    ("Error: no backup destination configured. Run 'bd backup init <path>' first", "bd backup init FOLDER"), ("Error: disk full", "disk full")])
+def test_backfill_writes_nothing_without_a_backup(tmp_path, said, told):
+    c = world([OLD])
+    c.on(["bd", "backup"], Result(1, "", said))
+    done = run(tmp_path, c, ["work", "backfill", "--apply"])
+    assert done.exit_code == 1 and told in done.stderr and not bd(c, "update")
+
+
 def test_a_tracker_failure_during_backfill_refuses(tmp_path):
     c = world([OLD])
     c.on(["bd", "export"], Result(1, "", "boom"))
@@ -510,15 +624,15 @@ def test_the_phase_moves_set_and_clear_the_worktree(tmp_path, monkeypatch):
     ready = at("ready")
     c = world([ready])
     rt = app_runtime(tmp_path, c, core_repo_dir=str(tmp_path / "core"))
-    assert invoke(rt, ["beads", "tasks", "claim", "abc", "builder-1", "--worktree", str(tmp_path / "wt")]).exit_code == 0
+    assert invoke(rt, ["work", "claim", "abc", "builder-1", "--worktree", str(tmp_path / "wt")]).exit_code == 0
     assert f"worktree=mini:{(tmp_path / 'wt').resolve()}" in bd(c, "update")[-1]
     review = at("review", metadata={**good()["metadata"], "worktree": TREE})
     c = world([review])
     rt = app_runtime(tmp_path, c, core_repo_dir=str(tmp_path / "core"))
-    assert invoke(rt, ["beads", "tasks", "pr", "abc", "12", "merged"]).exit_code == 0
+    assert invoke(rt, ["work", "pr", "abc", "12", "merged"]).exit_code == 0
     merged = bd(c, "update")[-1]
     assert "phase:shipped" in merged and merged[merged.index("--unset-metadata") + 1] == "worktree"
-    assert invoke(rt, ["beads", "tasks", "pr", "abc", "12", "open"]).exit_code == 0
+    assert invoke(rt, ["work", "pr", "abc", "12", "open"]).exit_code == 0
     assert "--unset-metadata" not in bd(c, "update")[-1]  # review keeps it
     assert invoke(rt, ["work", "done", "abc", "live in 0.9.58"]).exit_code == 0
     assert "--unset-metadata" in bd(c, "update")[-1] and bd(c, "close")

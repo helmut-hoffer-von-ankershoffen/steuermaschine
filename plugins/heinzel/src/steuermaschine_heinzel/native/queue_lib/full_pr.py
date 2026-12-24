@@ -6,10 +6,12 @@ non-strict base race rather than claiming an atomic base guarantee.
 """
 
 import importlib
+import json
 import re
 from pathlib import Path
 
-from . import core_facts, hzlib, main_checkpoint
+from . import core_facts, hzlib, wire
+from . import release_candidate as rc
 
 SHA = re.compile(r"[0-9a-f]{40}")
 LEGACY = "the whole Vitest suite"
@@ -38,6 +40,40 @@ def required(head):
     if type(flag) is not bool:
         raise ValueError("the full PR obligation is unreadable")
     return receipt if flag or LEGACY in deferred else None
+
+
+def refusal_line(stderr: bytes) -> str:
+    """The reader's own refusal in one line: the last line of its stderr (the exception, never the traceback above
+    it), without the exception's module path, at most 300 characters."""
+    lines = [line.strip() for line in stderr.decode("utf-8", "replace").splitlines() if line.strip()]
+    last = re.sub(r"^[A-Za-z_][\w.]*(?:Error|Exception): ", "", lines[-1]) if lines else "no reason given"
+    return last[-300:]
+
+
+def isolated_reader(request):
+    """Protected main's own reader (full_pr_reader.py), started as a program of its own beside Core's code."""
+    result = wire.run(
+        [
+            "uv",
+            "run",
+            "--no-project",
+            "--no-build",
+            "--with",
+            "coverage==7.17.0",
+            "python",
+            "-I",
+            str(Path(__file__).with_name("full_pr_reader.py")),
+        ],
+        input=json.dumps(request, sort_keys=True, separators=(",", ":"), allow_nan=False).encode(),
+        capture_output=True,
+        timeout=300,  # a whole run repeated: about 150 reads of GitHub, one after another
+        check=False,
+    )
+    rc.require(
+        result.returncode == 0 and len(result.stdout) <= 5 * 1024 * 1024,
+        "protected full PR reader refused: " + refusal_line(result.stderr),
+    )
+    return json.loads(result.stdout, object_pairs_hook=rc.unique_object)
 
 
 def verify(pr, head, receipt):
@@ -83,8 +119,8 @@ def verify(pr, head, receipt):
     newest = max(candidates, key=lambda row: row["id"])
     run_id, attempt = newest["id"], newest["run_attempt"]
     expected = {"type": "full-pr/v1", "head": head, "base": base, "tree": tree, "run": run_id, "attempt": attempt}
-    proof = main_checkpoint.isolated_reader({"mode": "full-pr", "core_repo": worktree, "reader_head": base,
-                                             "head": head, "tree": tree, "pr": int(pr), "run": run_id, "attempt": attempt})
+    proof = isolated_reader({"core_repo": worktree, "reader_head": base, "head": head, "tree": tree, "pr": int(pr), "run": run_id,
+                             "attempt": attempt})
     if proof != expected:
         raise ValueError("protected full PR proof differs from the requested identity")
     return proof

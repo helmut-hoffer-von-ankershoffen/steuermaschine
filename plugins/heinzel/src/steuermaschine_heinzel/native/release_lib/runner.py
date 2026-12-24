@@ -3925,7 +3925,7 @@ def exact_queue_release(version: str, tag: str, timeout: float) -> None:
             except Refuse as error:
                 raise Stop(f"release PR #{candidate.pr} head {candidate.head} base {candidate.base} tree {candidate.tree}, "
                            f"first-attempt CI run {candidate.run}. {error} Review with: {candidate.review_command()}") from error
-            # Keep the queue commands as their own review units, as daemon queue does for main-proof.
+            # Keep the queue commands as their own review units.
             registry = importlib.import_module("steuermaschine_heinzel.native")
             commands = {cmd.path: cmd for cmd in registry.commands() if isinstance(cmd, NativeCommand)}
             rows = call(commands["queue list"], active=True).entries

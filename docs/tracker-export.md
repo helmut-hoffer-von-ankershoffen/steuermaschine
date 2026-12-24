@@ -17,7 +17,7 @@ renamed, so a reader sees a whole file or the one before.
 | `tracker` | The directory of the tracker. A file of another one is not used. |
 | `digest` | SHA-256 of the beads. The same digest, the same beads. |
 | `beads` | Every bead as `bd export` prints it, closed ones and comments included, plus `parent`; in the order of `bd list`. |
-| `ready` | The ids `bd ready` names, in its order; `null` when that could not be read. |
+| `ready` | The ids `bd ready` names: by priority, within one what the owner wants next (`next`, oldest `next_at` first), then in the tracker's order; `null` when that could not be read. |
 | `remote`, `kv`, `unpushed` | Whether this copy syncs, each Mac's last sync, and the commits that the remote lacks (`null`: the tracker did not say). |
 
 ## When it is renewed

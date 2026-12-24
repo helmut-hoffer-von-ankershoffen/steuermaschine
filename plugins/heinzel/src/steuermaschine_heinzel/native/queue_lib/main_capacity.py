@@ -8,7 +8,7 @@ from dataclasses import dataclass
 
 from steuermaschine.github.logs import job_log_path
 
-from . import main_checkpoint
+from . import main_runs
 from .release_candidate import require, source_bytes, unique_object
 
 MAX_LOG_BYTES = 256 * 1024
@@ -175,4 +175,4 @@ def logged_dependencies(raw_lines: list[str], check: DependencyCheck) -> dict[st
 
 
 def read_aggregate_log(job: int) -> bytes:
-    return main_checkpoint.download(job_log_path(job), MAX_LOG_BYTES)
+    return main_runs.download(job_log_path(job), MAX_LOG_BYTES)

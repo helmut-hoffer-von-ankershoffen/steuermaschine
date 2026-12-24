@@ -39,7 +39,6 @@ def isolated_alarms(tmp_path_factory, monkeypatch):
     monkeypatch.setenv("HZ_ALARM_STATE", str(tmp_path_factory.mktemp("alarm") / "alarm.json"))
     monkeypatch.setenv("HZ_ALARM_NOTIFY", "off")
     monkeypatch.setenv("HZ_REHEARSE_STATE", str(tmp_path_factory.mktemp("rehearse") / "rehearse.json"))
-    monkeypatch.delenv("HZ_TRAIN_NOTIFY", raising=False)
 
 
 @pytest.fixture

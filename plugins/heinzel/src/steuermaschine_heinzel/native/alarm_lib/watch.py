@@ -82,28 +82,6 @@ def collect(w: World, now: float) -> list[dict]:
         pulls = gh(["pr", "list", "-R", repo, "--head", branch, "--state", "all", "-L", "20", "--json", "number,state"])
         return isinstance(pulls, list) and bool(pulls) and all(p.get("state") in ("CLOSED", "MERGED") for p in pulls)
 
-    def waiting() -> bool:
-        """A focused admission prepare or apply is running on this machine."""
-        from ..go_lib.probes import parse_process
-
-        try:
-            rows = [parse_process(pid, etime, cmd) for pid, etime, cmd in w.processes()]
-        except RuntimeError:
-            return False
-        return any(r and r.get("kind") in ("prepare", "apply", "admit") for r in rows)
-
-    def covered() -> set[str]:
-        try:
-            return set(legacy.admission_receipt_heads(w.state_dir))
-        except OSError:
-            return set()
-
-    def slots():
-        sizes = slot_sizes(w)
-        if sizes is None:
-            raise RuntimeError("registry variables unreadable")
-        return [rules.slot_alarm(sizes), rules.slot_fill_alarm(sizes)]
-
     def release():
         try:
             data = legacy.release_receipt(w.state_dir)
@@ -142,23 +120,12 @@ def collect(w: World, now: float) -> list[dict]:
     guarded("queue-stall", stalls)
     guarded("main-red", main_red)
     guarded("candidate", lambda: rules.candidate_alarms(runs(), jobs_of, now, dropped=dropped))
-    guarded("admission", lambda: rules.admission_alarms(runs(), covered(), now, waiting=waiting()))
-    guarded("registry-slots", slots)
     guarded("release", release)
     guarded("ios", lambda: [rules.ios_alarm(ios.latest_receipt(w.state_dir), now, ios.STUCK_SECONDS, ios.confirm_minutes(w))])
     guarded("ios-missing", testflight_missing)
     guarded("fleet-reach", fleet_reach)
     guarded("channel-file", lambda: channel_file.check(w.gh, repo, now))
     return out
-
-
-def slot_sizes(w: World) -> dict | None:
-    """Bytes used per focused registry variable; None when unreadable. Values are never returned."""
-    data, why = w.gh.try_json(["api", f"repos/{w.repo}/actions/variables?per_page=100"], timeout=60)
-    rows = data.get("variables") if isinstance(data, dict) else None
-    if why or not isinstance(rows, list):
-        return None
-    return {r["name"]: len(str(r.get("value", "")).encode()) for r in rows if str(r.get("name", "")).startswith("FOCUSED_CI_PLANS")}
 
 
 def merged(found: list[dict], recorded: dict, now: float) -> list[dict]:

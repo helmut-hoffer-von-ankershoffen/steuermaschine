@@ -2,13 +2,13 @@
 the focused inventory; a final, any other diff, an unreadable diff or an untested base keep the full one required.
 The policy parses with and without the key. No network: fake GitHub reads of dicts and paths."""
 
-import hashlib
+import io
 import json
+import zipfile
 from pathlib import Path
 
 import policy_kit as kit
 import pytest
-import test_native_queue_cov_a_checkpoint_chain as chain
 import test_native_release_cov_b_candidate as cand
 
 from steuermaschine_heinzel.native.queue_lib import core_policy
@@ -34,6 +34,22 @@ BASE_MACOS = sorted({"macOS apps and CLI end-to-end", "macOS supervised and web 
 SCOPE = sorted({"CHANGELOG.md", "agent-skills/.claude-plugin/plugin.json", "pyproject.toml",
                 "scripts/acceptance/run_acceptance.py", "uv.lock"})
 RULE = {"focused_base_push_jobs": BASE_PUSH, "focused_base_macos_jobs": BASE_MACOS, "focused_scope": SCOPE}
+
+
+def archive_bytes(proof):
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zipped:
+        zipped.writestr(rc.PROOF_FILE, json.dumps(proof))
+    return buf.getvalue()
+
+
+def green_lanes(base, macos="success"):
+    """Main's Linux push and macOS lane on `base`, as the REST listing answers (release_lib/base_lanes.py)."""
+    runs = [{"id": 70, "event": "push", "display_title": "CI", "head_sha": base, "head_branch": "main", "status": "completed",
+             "conclusion": "success", "run_attempt": 1},
+            {"id": 90, "event": "workflow_dispatch", "display_title": f"CI macOS main {base}", "head_sha": base, "head_branch": "main",
+             "status": "completed", "conclusion": macos, "run_attempt": 1}]
+    return {f"actions/workflows/ci.yml/runs?head_sha={base}&per_page=100": {"total_count": 2, "workflow_runs": runs}}
 
 
 def focus_of(files, base, content=None):
@@ -200,10 +216,10 @@ def rc_world(*, diff=None, lanes=None, version=RC, base_jobs=True, bump=None):
     table, _get, _download, _pins = cand.verify_world()
     table.update({"actions/runs/9": ev["run"], "pulls/5": ev["pr"],
                   "actions/runs/9/attempts/1/jobs?per_page=100&page=1": {"total_count": len(ev["jobs"]), "jobs": ev["jobs"]}})
-    archive = chain.archive_bytes(ev["proof"])
+    archive = archive_bytes(ev["proof"])
     if diff is not None:
         table[f"compare/{B}...{H}"] = diff
-    table.update(chain.green_lanes(B) if lanes is None else lanes)
+    table.update(green_lanes(B) if lanes is None else lanes)
     if base_jobs:
         table.update(base_world(B, **(base_jobs if isinstance(base_jobs, dict) else {})))
     table.update(contents_world(bump if bump is not None else BUMP, version))
@@ -265,11 +281,11 @@ def test_verify_accepts_a_release_bump_rc_on_a_green_base(monkeypatch):
     (compare(files=[f"f{i}" for i in range(300)]), None, "unreadable"),
     (compare(files=("pyproject.toml", "uv.lock", "src/x.py")), None, "more than the release bump"),
     (compare(file_status="renamed"), None, "more than the release bump"),
-    (compare(), chain.green_lanes(B, macos="failure"), "not tested by main.*macOS lane 90 .* ended failure"),
+    (compare(), green_lanes(B, macos="failure"), "not tested by main.*macOS lane 90 .* ended failure"),
     (compare(), {f"actions/workflows/ci.yml/runs?head_sha={B}&per_page=100": {"total_count": 0, "workflow_runs": []}},
      "not tested by main.*has not started"),
     (compare(), {f"actions/workflows/ci.yml/runs?head_sha={B}&per_page=100": {
-        "total_count": 1, "workflow_runs": chain.green_lanes(B)[f"actions/workflows/ci.yml/runs?head_sha={B}&per_page=100"]
+        "total_count": 1, "workflow_runs": green_lanes(B)[f"actions/workflows/ci.yml/runs?head_sha={B}&per_page=100"]
         ["workflow_runs"][:1]}}, "not tested by main.*macOS lane .* has not started"),
     (compare(), {f"actions/workflows/ci.yml/runs?head_sha={B}&per_page=100": None}, "not tested by main.*cannot read"),
 ])
@@ -301,48 +317,6 @@ def test_base_tested_turns_a_raising_reader_into_a_reason(monkeypatch):
     assert rc.base_tested(lambda p: None, B, POLICY) == "OSError"
     assert rc.release_diff(lambda p: (_ for _ in ()).throw(OSError("down")), B, H) is None
     assert rc.release_diff(lambda p: compare(), "x", H) is None
-
-
-# -- main_checkpoint.merged_candidate: the same choice for a merged release ------------------------------------------
-
-def merged_world(monkeypatch, version, diff):
-    real = rc.job_inventory
-    data, raw, _ = chain.world(monkeypatch, proof=chain.good_proof(version=version))
-    full = {"tests": "success", "optional": "skipped", "Coverage": "success"}
-    focused = {"tests": "success", "optional": "skipped", "big": "skipped", "Coverage": "skipped"}
-    jobs = [{"name": n, "run_id": chain.RUN, "run_attempt": 1, "head_sha": chain.HEAD, "status": "completed", "conclusion": c}
-            | ({"runner_id": 3, "steps": [1]} if c == "success" else {}) for n, c in focused.items()]
-    monkeypatch.setattr(rc, "release_version", lambda *a: version)
-    monkeypatch.setattr(rc, "job_inventory", lambda api, run_id, attempt=1: jobs if run_id == chain.RUN else real(api, run_id, attempt))
-    rule = {"focused_base": {"push": frozenset(BASE_PUSH), "macos": frozenset(BASE_MACOS)}, "focused_scope": frozenset(SCOPE)}
-    monkeypatch.setattr(chain.mc.core_policy, "at_commit_api", lambda api, sha: kit.policy(
-        commit=sha, jobs=full, focused={e: dict(focused) for e in core_policy.EVENTS}, **rule))
-    data[f"actions/runs/{chain.RUN}"]["head_branch"] = f"release/v{version}"
-    data[f"actions/runs/{chain.RUN}/attempts/1"]["head_branch"] = f"release/v{version}"
-    if diff is not None:
-        data[f"compare/{chain.BASE}...{chain.HEAD}"] = diff
-    data.update(base_world(chain.BASE))
-    bump = {path: (before.replace(OLD, "0.9.40"), after.replace(RC, version).replace(OLD, "0.9.40")) for path, (before, after) in BUMP.items()}
-    data.update({k.replace(f"ref={B}", f"ref={chain.BASE}").replace(f"ref={H}", f"ref={chain.HEAD}"): v
-                   for k, v in contents_world(bump, version).items()})
-    return data, raw
-
-
-def test_merged_candidate_accepts_a_focused_release_bump_rc(monkeypatch):
-    data, raw = merged_world(monkeypatch, "0.9.41rc1", compare())
-    out = chain.run_candidate(data, raw)
-    assert out["jobs"] == 4 and out["artifact_sha256"] == hashlib.sha256(raw).hexdigest()
-
-
-@pytest.mark.parametrize(("version", "diff", "why"), [
-    ("0.9.41", compare(), "is a final"),
-    ("0.9.41rc1", None, "unreadable"),
-    ("0.9.41rc1", compare(files=("pyproject.toml", "uv.lock", "Makefile")), "more than the release bump"),
-])
-def test_merged_candidate_keeps_the_full_set_required(monkeypatch, version, diff, why):
-    data, raw = merged_world(monkeypatch, version, diff)
-    with pytest.raises(rc.CandidateError, match=f"the full one is required: .*{why}"):
-        chain.run_candidate(data, raw)
 
 
 # -- S1: the base ran Core's focused base jobs itself, by name ------------------------------------------------------
@@ -545,12 +519,3 @@ def test_the_shared_vectors_cover_the_review_rows():
     assert {"copier.yml in the diff", "plugin.json: a carriage return on the version line",
             "pyproject.toml: final newline dropped", "run_acceptance: the old entry rewritten in place, no line added",
             "run_acceptance: the one added line at the top of the file"} <= names
-
-
-def test_merged_candidate_refuses_a_base_whose_push_run_skipped_the_workload(monkeypatch):
-    data, raw = merged_world(monkeypatch, "0.9.41rc1", compare())
-    key = "actions/runs/70/attempts/1/jobs?per_page=100&page=1"
-    for job in data[key]["jobs"]:
-        job["conclusion"] = "skipped"
-    with pytest.raises(rc.CandidateError, match=r"the full one is required: .*did not run the full workload"):
-        chain.run_candidate(data, raw)

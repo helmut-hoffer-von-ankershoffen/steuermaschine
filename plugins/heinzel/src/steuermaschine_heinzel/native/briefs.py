@@ -18,13 +18,13 @@ from .briefs_lib.builder import BriefSettings
 __all__ = ["BriefSettings"]
 
 
-@native("beads brief", writes=True, replaces=("hz-brief",), help=H(
+@native("work brief", writes=True, replaces=("hz-brief",), help=H(
     "Create a builder's worktree on a new branch from origin/main and print the exact prompt; with only a BEAD, print a generated brief.",
     "Use when a ready bead gets a builder; check `sm work refill` first, and never brief the same topic twice.",
     "fetches origin/main and adds a git worktree and branch on this machine; with --bead the bead's phase building,\n"
     "status, assignee builder-TOPIC and worktree <host>:<path> (bd update); with --force one line in the journal.",
     'sm work brief logo feat/logo --task "Bigger logo in the header. Done = a PR with a screenshot." --bead ab12   |   sm work brief ab12',
-    "start the builder with the printed prompt; later `sm work tasks pr BEAD PR`.",
+    "start the builder with the printed prompt; later `sm work pr BEAD PR`.",
     "`sm work brief BEAD` (one argument) creates nothing: it prints the brief generated from the bead: task,\n"
     "the owner's commit identity from git config, the rules, the worktree commands, the proofs and the report format.\n"
     "Refuses (exit 1, nothing created) when the machine is full: the 1-minute load is over the limit, or the limit of\n"

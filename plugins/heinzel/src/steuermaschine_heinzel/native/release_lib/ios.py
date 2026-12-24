@@ -38,6 +38,7 @@ from typing import Any, TextIO
 
 from steuermaschine import fetching
 from steuermaschine.config import child_environment
+from steuermaschine.native import writers_beside, writers_turn
 
 from . import ios_inventory
 from .ios_acceptance import require_replacement_authority
@@ -399,7 +400,7 @@ def write_receipt(state_dir: Path, result: IosResult, started: float, running: b
     folder = receipt_dir(state_dir)
     folder.mkdir(parents=True, exist_ok=True)
     target = folder / f"v{result.version}.json"
-    with WRITING:  # the heartbeat thread writes the same receipt
+    with WRITING, writers_turn():  # the heartbeat thread writes the same receipt
         partial = target.with_suffix(".json.partial")
         partial.write_text(json.dumps({**result.receipt(started, ended), "running": running}, indent=2) + "\n")
         partial.replace(target)
@@ -420,7 +421,7 @@ class Heartbeat:
 
     def __init__(self, w: Any, result: IosResult, started: float) -> None:
         self.stop = threading.Event()
-        self.thread = threading.Thread(target=self.beat, args=(w, result, started), name=f"ios-heartbeat-{result.version}", daemon=True)
+        self.thread = threading.Thread(target=writers_beside().run, args=(self.beat, w, result, started), name=f"ios-heartbeat-{result.version}", daemon=True)
 
     def beat(self, w: Any, result: IosResult, started: float) -> None:
         while not self.stop.wait(HEARTBEAT_SECONDS):
@@ -577,11 +578,12 @@ def save_submission(path: Path, record: dict[str, Any]) -> None:
     """Persist the submission boundary before invoking Apple, independently of the mutable status receipt."""
     path.parent.mkdir(parents=True, exist_ok=True)
     partial = path.with_suffix(".tmp")
-    with partial.open("w") as stream:
-        json.dump(record, stream)
-        stream.flush()
-        os.fsync(stream.fileno())
-    partial.replace(path)
+    with writers_turn():
+        with partial.open("w") as stream:
+            json.dump(record, stream)
+            stream.flush()
+            os.fsync(stream.fileno())
+        partial.replace(path)
     directory = os.open(path.parent, os.O_RDONLY)
     try:
         os.fsync(directory)

@@ -553,7 +553,7 @@ def _focus(rt: Runtime, app: typer.Typer, hidden: bool = False) -> None:
             as_json: bool = JSON) -> None:
         store = rt.providers.store
         with locked(store, "focus.list"):
-            data = store.load("focus", "list") or {}
+            data = go_mod.focus_list(store)
             data[os.path.realpath(os.path.expanduser(key)) if os.path.exists(os.path.expanduser(key)) else key] = {"for": for_, "note": note}
             store.save("focus", "list", data)
         emit(as_json, data, [f"focus: {', '.join(data)}"], models.FocusList)
@@ -564,7 +564,7 @@ def _focus(rt: Runtime, app: typer.Typer, hidden: bool = False) -> None:
     def done(key: str = typer.Argument(..., metavar="KEY", help="The entry as `focus list` shows it, or its worktree path."), as_json: bool = JSON) -> None:
         store = rt.providers.store
         with locked(store, "focus.list"):
-            data = store.load("focus", "list") or {}
+            data = go_mod.focus_list(store)
             full = os.path.realpath(os.path.expanduser(key))
             if key not in data and full not in data:
                 fail(f"{key} is not in focus: {', '.join(data) or 'the list is empty'}", USAGE)
@@ -577,7 +577,7 @@ def _focus(rt: Runtime, app: typer.Typer, hidden: bool = False) -> None:
         "The critical path as declared.", "Use when you are unsure what the owner asked to ship first.", "nothing (read-only).",
         f"{PROG} focus list --json", f"{PROG} next"))
     def list_(as_json: bool = JSON) -> None:
-        data = rt.providers.store.load("focus", "list") or {}
+        data = go_mod.focus_list(rt.providers.store)
         emit(as_json, data, [f"{k}  for {v.get('for') or '-'}  {v.get('note', '')}" for k, v in data.items()] or ["no focus declared"], models.FocusList)
 
 
@@ -652,7 +652,7 @@ def _self(rt: Runtime, app: typer.Typer) -> None:
             if check and any(r.state == "old" for r in found.moves):
                 raise typer.Exit(ALARM)
             return
-        log = rt.project.home / "state-migrations.log"
+        log = rt.project.home / native_mod.STATE_LOG
         log.parent.mkdir(parents=True, exist_ok=True)
 
         def note(line: str) -> None:
@@ -662,11 +662,11 @@ def _self(rt: Runtime, app: typer.Typer) -> None:
         try:
             with _exclusive_writers(rt, wait):
                 done = statemove.back(moves, note) if back else statemove.forward(moves, note)
-                runs = subjects.unmigrate_runs(rt.project.home) if back else [*subjects.migrate_runs(rt.project.home), *subjects.migrate_singletons(rt.project.home),
-                                                                                      *(rt.plugin.journal_migrate(rt.providers, rt.settings) if rt.plugin else [])]  # run state <-> subject journals
-                for line in runs:
+                runs = subjects.unmigrate_runs(rt.project.home) if back else [*subjects.migrate_runs(rt.project.home), *subjects.migrate_singletons(rt.project.home)]
+                for line in runs:  # run state <-> subject journals
                     note(line)
-                done = [*done, *runs]
+                tidied = rt.plugin.journal_migrate(rt.providers, rt.settings) if rt.plugin and not back else []  # it moves nothing: not in the log
+                done = [*done, *runs, *tidied]
         except statemove.MigrationError as exc:
             fail(f"state not migrated: {exc}", INTERNAL, hint="nothing moved; fix the named paths, then run it again")
         result = models.StateMigration(action="back" if back else "forward", moves=rows(), done=done)
@@ -700,7 +700,8 @@ def _self(rt: Runtime, app: typer.Typer) -> None:
         data: dict[str, Any] = {"project": pr.name if pr else None, "plugin": pr.plugin if pr else None, "plugin_loaded": rt.plugin is not None, "problem": rt.problem,
                 "root": str(pr.root) if pr else None, "home": str(pr.home) if pr else None, "api": API_VERSION, "installed_plugins": plugins.available(),
                 "core": core, "settings": {f"{n}.{k}": {"value": secret(v), "source": rt.sources.get(f"{n}.{k}", "default")}
-                                           for n, table in getattr(rt.settings, "tables", {}).items() for k, v in table.items()},
+                                           for n, table in getattr(rt.settings, "tables", {}).items() for k, v in table.items()}
+                | {k: {"value": None, "source": source} for k, source in rt.sources.items() if source.startswith(plugins.RETIRED)},
                 "environment": config_mod.environment_sources()}
         lines = [f"project: {data['project']}   plugin: {data['plugin']} ({'loaded' if data['plugin_loaded'] else 'NOT loaded: ' + rt.problem})",
                  f"config root: {data['root']}   state: {data['home']}   plugin API: {API_VERSION}   installed plugins: {', '.join(data['installed_plugins']) or 'none'}"]
@@ -1053,7 +1054,6 @@ def command_tree(rt: Runtime) -> Any:
     if native_app is not None:  # after the Typer apps: a native command replaces whatever has its path; groups merge
         built = typer.main.get_command(native_app)
         _merge_deep(root, built)
-        native_mod.mount_aliases(root, natives(rt))
         rt.plugin_paths |= {c.path.split()[0] for c in (rt.plugin.native(rt.settings) if rt.plugin else []) if hasattr(c, "fn")} - RESERVED
     project_line = f"Project: {rt.project.name} (plugin {rt.project.plugin})" if rt.project else ""
     surface.apply(root, natives(rt), _declared_writes(rt), fail, typer.echo, PROG, project_line)  # the visible verbs, stubs, the resolver

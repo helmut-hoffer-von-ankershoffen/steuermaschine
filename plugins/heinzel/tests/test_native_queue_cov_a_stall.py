@@ -159,10 +159,7 @@ def test_quiet_hours_without_tz_database(monkeypatch):
 
 def test_notifier_choices(monkeypatch):
     monkeypatch.delenv("HZ_ALARM_NOTIFY", raising=False)
-    monkeypatch.delenv("HZ_TRAIN_NOTIFY", raising=False)
     assert stall.notifier() == ""
-    monkeypatch.setenv("HZ_TRAIN_NOTIFY", "/train")
-    assert stall.notifier() == "/train"
     monkeypatch.setenv("HZ_ALARM_NOTIFY", "/alarm")
     assert stall.notifier() == "/alarm"
     monkeypatch.setenv("HZ_ALARM_NOTIFY", "off")

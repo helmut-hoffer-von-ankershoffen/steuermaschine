@@ -1,4 +1,4 @@
-"""`sm work tasks ...`: the beads with this project's conventions. The logic is tasks_lib/beads.py."""
+"""`sm work ...`: the beads with this project's conventions. The logic is tasks_lib/beads.py."""
 
 from __future__ import annotations
 
@@ -13,12 +13,14 @@ from steuermaschine.native import Group, native, runtime
 
 from .tasks_lib import beads, fields, finish, schema, sync
 
-TASKS = Group("beads tasks", H(
-    "beads tasks: create, note, claim, schedule, close and list beads with this project's conventions.",
-    "Use for every owner message that is an ask (add --ask), and whenever a bead's state, owner or pull request changes.",
-    "add, note, claim, due-set, pr and done write to the issue tracker; due, ls and show only read.",
-    'sm work add "Logo is cut off on phones" --ask -a logo-builder --due 10:30',
-    "sm work brief TOPIC BRANCH --bead ID"))
+WORK = Group("work", H(
+    "work: the work items (beads): add, list, show, note, done; hand out work with brief, refill and sweep.",
+    "Use for every owner ask, every change of a work item, and to start a builder on the next one.",
+    "add, note, done and brief write (the tracker, a worktree); list, show, refill and sweep read.",
+    "sm work list ready",
+    "sm work show ID"))
+
+
 def split(text: str) -> list[str]:
     return [x.strip() for x in text.split(",") if x.strip()]
 
@@ -26,7 +28,7 @@ def split(text: str) -> list[str]:
 ID = typer.Argument(..., metavar="ID", help="The bead id, full or the short suffix.")
 
 
-@native("beads tasks add", writes=True, replaces=("hz-tasks",), help=H(
+@native("work add", writes=True, replaces=("hz-tasks",), help=H(
     "Create a complete issue (docs/bead-schema.md): kind, priority, size, repo, area, description, origin and version are required.",
     "Use for every actionable owner message and every new piece of work; an open bead with the same title is refused.",
     "creates one bead (bd create with type, priority, labels, metadata, actor); --owner also adds one ask row to the\n"
@@ -77,7 +79,7 @@ def beads_tasks_add(title: str = typer.Argument(..., metavar="TITLE", help="One 
                       force_new=new, dry_run=dry_run, body_file=body_file)
 
 
-@native("beads tasks note", writes=True, replaces=("hz-tasks",), help=H(
+@native("work note", writes=True, replaces=("hz-tasks",), help=H(
     "Append a dated note to a bead; history is never replaced.",
     "Use when something about the bead changed: a finding, a repeat of the ask, a decision.",
     "appends one note to the bead (bd update --append-notes).",
@@ -88,12 +90,12 @@ def beads_tasks_note(bead: str = ID, text: str = typer.Argument(..., metavar="TE
     return beads.Tracker(runtime()).note(bead, text)
 
 
-@native("beads tasks claim", writes=True, replaces=("hz-tasks",), help=H(
+@native("work claim", writes=True, replaces=("hz-tasks",), help=H(
     "Give a bead to an agent: status in progress, assignee, optionally a deadline.",
     "Use when an agent starts on a bead.",
     "sets phase building, status and assignee of the bead; with --worktree its metadata worktree (<host>:<path>); with --due its\n"
     "due_at (bd update; old due-* labels are removed).",
-    "sm work tasks claim ligy details-builder --worktree ~/Code/heinzel-details --due 10:30",
+    "sm work claim ligy details-builder --worktree ~/Code/heinzel-details --due 10:30",
     "sm work agents add BEAD PR AGENT_ID MODEL"))
 @sync.synced_write
 def beads_tasks_claim(bead: str = ID, agent: str = typer.Argument(..., metavar="AGENT", help="The agent that works on it."),
@@ -102,23 +104,12 @@ def beads_tasks_claim(bead: str = ID, agent: str = typer.Argument(..., metavar="
     return beads.Tracker(runtime()).claim(bead, agent, due, worktree)
 
 
-@native("beads tasks due-set", writes=True, replaces=("hz-tasks",), help=H(
-    "Set or replace the deadline of a bead.",
-    "Use when a deadline is agreed or moves.",
-    "sets the bead's due_at and removes old due-* labels (bd update, bd label).",
-    "sm work tasks due-set ligy 10:30",
-    "sm work tasks due"))
-@sync.synced_write
-def beads_tasks_due_set(bead: str = ID, when: str = typer.Argument(..., metavar="WHEN", help="HH:MM today, or YYYY-MM-DD HH:MM.")) -> beads.TaskDone:
-    return beads.Tracker(runtime()).due_set(bead, when)
-
-
-@native("beads tasks pr", writes=True, replaces=("hz-tasks",), help=H(
+@native("work pr", writes=True, replaces=("hz-tasks",), help=H(
     "Note a pull request on its bead.",
     "Use when a pull request is opened, merged or closed for a bead.",
     "appends one note `PR #N STATE` to the bead (bd update --append-notes); open: phase review; merged: phase shipped\n"
     "and fixed_in (the target when it is not out yet, else the next release), and the worktree cleared.",
-    "sm work tasks pr ligy 796 merged",
+    "sm work pr ligy 796 merged",
     "sm work stamp ID --merged PR   (after the merge)"))
 @sync.synced_write
 def beads_tasks_pr(bead: str = ID, number: str = typer.Argument(..., metavar="PR", help="The pull request number."),
@@ -126,7 +117,7 @@ def beads_tasks_pr(bead: str = ID, number: str = typer.Argument(..., metavar="PR
     return beads.Tracker(runtime()).pr(bead, number, state)
 
 
-@native("beads tasks done", writes=True, replaces=("hz-tasks",), help=H(
+@native("work done", writes=True, replaces=("hz-tasks",), help=H(
     "Close a bead with its evidence.",
     "Use after the bead's behaviour was verified live, never before; `sm work sweep` shows the evidence.",
     "removes the phase label and the worktree, and CLOSES the bead with the reason (bd update, bd close --force).",
@@ -141,7 +132,7 @@ def beads_tasks_done(bead: str = ID, evidence: str = typer.Argument(..., metavar
     return beads.Tracker(runtime()).done(bead, evidence)
 
 
-@native("beads done-batch", writes=True, help=H(
+@native("work done-batch", writes=True, help=H(
     "Preview or close several verified beads in one tracker sync.",
     "Use after checking each fix or confirming a report is obsolete. Give a JSON list of bead and evidence pairs.",
     "reads the export of the tracker by default. With --apply, checks every ID first, then closes each with its own reason.",
@@ -156,31 +147,20 @@ def beads_done_batch(path: Path = typer.Argument(..., metavar="FILE", help="JSON
     return finish.finish(beads.Tracker(runtime()), path, apply=apply)
 
 
-@native("beads tasks due", writes=False, replaces=("hz-tasks",), help=H(
-    "Beads in progress that are due soon or overdue.",
-    "Use at every tick and before the hourly update.",
-    "nothing (read-only).",
-    "sm work tasks due 120",
-    "message the owner of each OVERDUE bead, or move its deadline with `sm work tasks due-set`."))
-@sync.synced_read
-def beads_tasks_due(minutes: int = typer.Argument(60, metavar="[MINUTES]", help="Due within this many minutes.")) -> beads.TaskList:
-    return beads.Tracker(runtime()).due(minutes)
-
-
-@native("beads tasks ls", writes=False, replaces=("hz-tasks",), help=H(
+@native("work list", writes=False, replaces=("hz-tasks",), help=H(
     "A compact list of beads: id, priority, assignee, deadline, title.",
-    "Use when you need the beads of one state at a glance.",
+    "Use when you need the beads of one state or kind at a glance.",
     "nothing (read-only).",
-    "sm work list ready",
+    "sm work list ready     (sm work list bugs: every open bug)",
     "sm work show ID",
     "The text view shows the first 60. --format json carries every row, each also with kind, status, phase, repo[],\n"
     "area[], created, updated, description and notes[] ({at, text}; a closed bead's reason is its last note)."))
 @sync.synced_read
-def beads_tasks_ls(status: str = typer.Argument("in_progress", metavar="[STATUS]", help="A tracker status, or ready, or all.")) -> beads.TaskList:
-    return beads.Tracker(runtime()).ls(status)
+def beads_tasks_ls(what: str = typer.Argument("in_progress", metavar="[STATUS|KIND]", help="A tracker status, ready, all, or a kind: bugs, features.")) -> beads.TaskList:
+    return beads.Tracker(runtime()).ls(what)
 
 
-@native("beads tasks show", writes=False, replaces=("hz-tasks",), help=H(
+@native("work show", writes=False, replaces=("hz-tasks",), help=H(
     "One bead in full (capped at 1800 characters), with its worktree (<host>:<path>) when one is set.",
     "Use before working on, noting or closing a bead.",
     "nothing (read-only: the export of the tracker, else bd show).",
@@ -191,7 +171,7 @@ def beads_tasks_show(bead: str = ID) -> beads.TaskShown:
     return beads.Tracker(runtime()).show(bead)
 
 
-@native("beads sync", writes=True, help=H(
+@native("work sync", writes=True, help=H(
     "Sync this Mac's copy of the tracker with its Dolt remote: pull, and push what changed when that is due.",
     "Use when `sm status` shows a tracker sync ALARM, or with --now before you go on at another Mac. The service's tick does the same on its own.",
     "pulls the remote into this Mac's tracker copy; with a push, sets the kv row sm.sync.<mac> first (bd dolt pull, bd kv set,\n"

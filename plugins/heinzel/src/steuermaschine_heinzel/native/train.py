@@ -63,8 +63,6 @@ class TrainSettings(BaseModel):
                                                               "and combine PRs.", json_schema_extra=old_variable("HZ_TRAIN_RESUME_ALL"))
     release_train_auto_cut: bool = Field(False, description="Let a tick cut the next release by itself. Off: ticks drive the active trains to LIVE-OK, and only "
                                                             "`sm daemon train --now` cuts.")
-    release_train_notify: str | None = Field(None, description="A command that pushes a text to the owner (the text is its one argument); the alarm's fallback "
-                                                               "when alarm_notify is unset.", json_schema_extra=old_variable("HZ_TRAIN_NOTIFY"))
 
 
 def conf() -> dict:

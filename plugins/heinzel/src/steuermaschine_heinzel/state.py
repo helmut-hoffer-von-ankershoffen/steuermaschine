@@ -22,6 +22,8 @@ CACHE = (".cache",)  # the scripted era's directory under the home directory
 OLD_PREFIX = "hz-"
 # The names in CACHE that are this plugin's state, as glob patterns of the new name (old name: OLD_PREFIX + name).
 # Nothing else in that directory is touched (builders keep their own files there).
+# A name stays here while a release that knows it may be live, also when nothing reads the file any more
+# (status-slots.json): without it a switch moves the file back to its old name, and the older release then refuses.
 NAMES: tuple[str, ...] = (
     "queue.json", "queue.lock", "queue.log",
     "train",

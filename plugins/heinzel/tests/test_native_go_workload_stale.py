@@ -102,17 +102,17 @@ def state(workload, run=7):
 def test_the_main_fact_names_the_actual_workload(workload, run, label):
     s = state(workload, run)
     ci = decide.main_ci(s["runs"], s["main"]["sha"])
-    assert decide.facts(s, ci, None, [])[0] == f"main aaaaaaaa CI green (run 7, {label})"
+    assert decide.facts(s, ci, None, [])[0] == f"main aaaaaaaa CI green (run 7, {label}); active runs unknown"
 
 
 def test_a_state_without_the_workload_probe_keeps_the_old_line():
     s = {k: v for k, v in state("focused").items() if k != "main_workload"}
-    assert decide.facts(s, decide.main_ci(s["runs"], "a" * 40), None, [])[0] == "main aaaaaaaa CI green (run 7)"
+    assert decide.facts(s, decide.main_ci(s["runs"], "a" * 40), None, [])[0] == "main aaaaaaaa CI green (run 7); active runs unknown"
 
 
 def test_an_unread_workload_is_unknown():
     s = state("focused") | {"main_workload": {"unknown": "gh: timeout"}}
-    assert decide.facts(s, decide.main_ci(s["runs"], "a" * 40), None, [])[0].endswith("(run 7, workload unknown)")
+    assert decide.facts(s, decide.main_ci(s["runs"], "a" * 40), None, [])[0].endswith("(run 7, workload unknown); active runs unknown")
 
 
 class World:

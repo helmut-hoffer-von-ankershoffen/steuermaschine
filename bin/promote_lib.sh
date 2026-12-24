@@ -1,12 +1,13 @@
 # promote_lib.sh: the parts of bin/promote that decide when to switch, sourced by it (and by its tests).
 # Functions only; nothing runs when this file is sourced.
 
+# These three bounds are for a switch that moves state (state_to_move); any other switch waits for nobody.
 # How long a switch may hold new write commands back once it has announced itself (mark_switch_pending): seconds, for the
 # announcement comes only after the wait. A write command that meets it waits it out (native.SWITCH_SECONDS, above this).
 SM_SWITCH_HOLD="${SM_SWITCH_HOLD:-20}"
 # How long the follower's switch and a rollback look for a quiet moment before that, with nobody held back.
 SM_SWITCH_WAIT="${SM_SWITCH_WAIT:-120}"
-# How long every switch waits for a check of `sm ship` (native.SWITCH_LATER_LOCK, held shared while it runs). A check that ends
+# How long such a switch waits for a check of `sm ship` (native.SWITCH_LATER_LOCK, held shared while it runs). A check that ends
 # under another version has to be adopted by it: on 23 December 2026 that cost seven minutes, and the push repeated the check.
 SM_SWITCH_LATER="${SM_SWITCH_LATER:-600}"
 
@@ -152,6 +153,52 @@ migrate_state_to() {
   return 0
 }
 
+# state_to_move TARGET TARGET_CONFIG [LIVE LIVE_CONFIG]: what the state needs for a switch to TARGET, one line each; nothing
+# when both releases read it under the same names. Only then a switch waits for anybody: every release has its own directory, a
+# process that runs keeps its own (STEUERMASCHINE_PINNED), and in the canary's tick both releases write the same state already.
+# A release that cannot name its moves counts as one that moves.
+state_to_move() {
+  local dir; dir="$(mktemp -d)" || { echo "unknown: no temporary directory"; return 0; }
+  [ -z "${3:-}" ] || ask_moves "$3" "$4" "$dir/live"   # the live one first: a file that appears in between is in both lists
+  ask_moves "$1" "$2" "$dir/target"
+  python3 - "$dir" "${3:+live}" <<'PY'
+import json, os, sys
+folder, live_too = sys.argv[1], sys.argv[2]
+def moves(name):
+    path = os.path.join(folder, name + ".json")
+    if not os.path.exists(path):
+        return {}  # a release that knows no moves
+    try:
+        with open(path) as stream:
+            return {row["old"]: row for row in json.load(stream)["moves"]}
+    except (ValueError, KeyError, TypeError):
+        print(f"unknown: the {name} release does not list its moves")
+        return {}
+live, target = moves("live"), moves("target")
+for old, row in target.items():
+    if row.get("state") == "old":
+        print(f"{old} -> {row.get('new')}")
+for old, row in live.items():
+    if old not in target and row.get("state") in ("moved", "new") and os.path.lexists(str(row.get("new"))):
+        print(f"{row['new']} -> {old}")
+if live_too and len({os.path.exists(os.path.join(folder, name + ".journals")) for name in ("live", "target")}) == 2:
+    print("the run states: files <-> journals")
+PY
+  rm -rf "$dir"
+}
+ask_moves() {  # ask_moves PROGRAM CONFIG FILE: FILE.json: its moves, FILE.journals: it keeps the runs in journals
+  local help; help="$(STEUERMASCHINE_USER_CONFIG="$2" "$1" self migrate-state --help 2>/dev/null)" || return 0
+  case "$(tr -s '[:space:]' ' ' <<<"$help")" in *"subject journals"*) : > "$3.journals" ;; esac
+  STEUERMASCHINE_USER_CONFIG="$2" "$1" --format json self migrate-state --list > "$3.json" 2>/dev/null || : > "$3.json"
+}
+
+# tidy_state TARGET TARGET_CONFIG: after a switch that moved nothing, what `self migrate-state` also does (it makes the alarm
+# journal small). It needs a moment without a write command; when there is none, the next switch does it.
+tidy_state() {
+  knows_moves "$1" "$2" || return 0
+  STEUERMASCHINE_USER_CONFIG="$2" "$1" self migrate-state ${hold[@]+"${hold[@]}"} 2>/dev/null || echo "the journals are made smaller at a later switch"
+}
+
 # install_launcher STABLE: write STABLE/bin/sm, the launcher every `sm` call goes through (atomic rename). It resolves
 # `current` once per process tree and carries the release and its user config to every sm that sm starts.
 install_launcher() {
@@ -178,6 +225,12 @@ export STEUERMASCHINE_RELEASE="$root/current"   # a running loop ends when this 
 exec "$rel/venv/bin/steuermaschine" "$@"
 SH
   chmod +x "$1/bin/.sm.$$" && mv -f "$1/bin/.sm.$$" "$1/bin/sm"
+}
+
+# link_sm STABLE: ~/.local/bin/sm leads to the launcher. Commands that run meanwhile call this name, and `ln` takes it away for a
+# moment: it is written only when it leads elsewhere.
+link_sm() {
+  [ "$(readlink "$HOME/.local/bin/sm")" = "$1/bin/sm" ] || { mkdir -p "$HOME/.local/bin" && ln -sfn "$1/bin/sm" "$HOME/.local/bin/sm"; }
 }
 
 # point_current STABLE ID: current -> releases/ID; previous -> what current named before (unless it is the same).

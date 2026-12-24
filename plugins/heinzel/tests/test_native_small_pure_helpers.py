@@ -20,7 +20,8 @@ def test_pr_refs_find_every_form_of_a_pull_request_reference_once():
 
 def test_triage_lists_only_the_overdue_beads_that_reference_a_merged_pr():
     beads = [{"id": "a", "title": "t" * 100}, {"id": "b", "title": "open"}]
-    rows = chores.triage(beads, {"a": "see #801 and #900", "b": "see #900"}, {801})
+    beads.append({"id": "his", "title": "sent from hz", "labels": ["from-hz"]})  # the owner's own: no sweep closes it
+    rows = chores.triage(beads, {"a": "see #801 and #900", "b": "see #900", "his": "see #801"}, {801})
     assert rows == [("a", "t" * 70, [801])]
 
 

@@ -9,8 +9,9 @@
 #   bin/promote --force-during-run   switch although an admission or release step is running (it keeps its own files:
 #                            a switch only moves a symlink, but the next command of that flow would run new code)
 #   bin/promote --wait-idle MIN  how long to wait for a running admission or release step before the switch (default 30)
-#   While it switches, ~/.cache/sm-promote-switch-pending holds its pid, for seconds and never while it only waits: a new
-#   write command waits it out, and the Bash hook refuses new head and release write steps.
+#   Other commands do not hold it up: each goes on in the release it began with. Only when this release moves state (it says
+#   which) it waits for the commands that write, and ~/.cache/sm-promote-switch-pending holds its pid, for seconds and never
+#   while it only waits: a new write command waits it out, and the Bash hook refuses new head and release write steps.
 #   bin/promote --recheck    run the quality gate again although it passed for this commit (receipt: $SM_STABLE/gate-passed/)
 # Layout: $SM_STABLE (default ~/Code/steuermaschine-stable)/releases/<commit>/{src,venv}, current -> releases/<commit>,
 # previous -> the one before; ~/.local/bin/sm -> $SM_STABLE/bin/sm. bin/rollback switches back.
@@ -26,7 +27,7 @@ for a in "$@"; do
   if [ "$want_hosted_repo" = 1 ]; then hosted_repo="$a"; want_hosted_repo=0; continue; fi
   if [ "$want_reason" = 1 ]; then redok="$a"; want_reason=0; continue; fi
   if [ "$want_wait" = 1 ]; then case "$a" in ''|*[!0-9]*) echo "promote: --wait-idle takes minutes" >&2; exit 2 ;; esac; wait_min="$a"; want_wait=0; continue; fi
-  case "$a" in --hosted-run) want_hosted_run=1 ;; --hosted-repo) want_hosted_repo=1 ;; --red-gate-ok) want_reason=1 ;; --wait-idle) want_wait=1 ;; --recheck) recheck=1 ;; --accept-diff) accept=1 ;; --check) check=1 ;; --force-during-run) force=1 ;; -h|--help) sed -n '2,18p' "$0"; exit 0 ;; *) echo "promote: unknown argument $a" >&2; exit 2 ;; esac
+  case "$a" in --hosted-run) want_hosted_run=1 ;; --hosted-repo) want_hosted_repo=1 ;; --red-gate-ok) want_reason=1 ;; --wait-idle) want_wait=1 ;; --recheck) recheck=1 ;; --accept-diff) accept=1 ;; --check) check=1 ;; --force-during-run) force=1 ;; -h|--help) sed -n '2,19p' "$0"; exit 0 ;; *) echo "promote: unknown argument $a" >&2; exit 2 ;; esac
 done
 [ "$want_wait" = 0 ] || { echo "promote: --wait-idle takes minutes" >&2; exit 2; }
 [ "$want_reason" = 0 ] || { echo "promote: --red-gate-ok takes a reason" >&2; exit 2; }
@@ -154,28 +155,35 @@ fi
 [ "$check" = 0 ] || { say "check only: not switched"; exit 0; }
 trap clear_switch_pending EXIT
 writers="$(STEUERMASCHINE_USER_CONFIG="$rel/user-config.toml" "$cand" --format json self config 2>/dev/null | "$rel/venv/bin/python" -c 'import json, sys; print(json.load(sys.stdin).get("home") or "")' 2>/dev/null)"
+live_rel=""; [ -x "$stable/current/venv/bin/steuermaschine" ] && live_rel="$(cd "$stable/current" && pwd -P)"
+releases=("$cand" "$rel/user-config.toml" "${live_rel:+$live_rel/venv/bin/steuermaschine}" "${live_rel:+$live_rel/user-config.toml}")
+moves="$(state_to_move "${releases[@]}")"
+[ -z "$moves" ] || say "   state: this release moves it, so the switch waits for the commands that write: $(head -3 <<<"$moves" | paste -sd ';' -)"
 if [ "$force" = 0 ] && ! busy="$(wait_idle $((wait_min * 60)) 15)"; then
   say "an admission or release step is still running after ${wait_min} min:"; echo "$busy" >&2
   die "not switching under a running step. Run bin/promote again (the gate is not repeated for this commit), or: bin/promote --force-during-run"
 fi
 
 # Until here nothing was announced: every other command worked on. From here on new write commands wait, for seconds.
-if [ "$force" = 0 ] && [ -n "$writers" ]; then
+if [ -n "$moves" ] && [ "$force" = 0 ] && [ -n "$writers" ]; then
   wait_checks "$rel/venv/bin/python" "$writers"
   wait_quiet "$rel/venv/bin/python" "$writers/writers.lock" $((wait_min * 60)) || say "    write commands followed each other for ${wait_min} min; new ones wait now for up to ${SM_SWITCH_HOLD}s"
 fi
-mark_switch_pending || say "    (the switch-pending file could not be written: new write steps are not held back)"
+[ -z "$moves" ] || mark_switch_pending || say "    (the switch-pending file could not be written: new write steps are not held back)"
 
 [ "$(git rev-parse HEAD)" = "$full" ] && [ -z "$(git status --porcelain)" ] || die "the checkout moved during the promote (HEAD is now $(git rev-parse --short=12 HEAD)); nothing switched"
 
-say "   state: move the state files to the names of this release (self migrate-state; each rename is logged)"
-live_rel=""; [ -x "$stable/current/venv/bin/steuermaschine" ] && live_rel="$(cd "$stable/current" && pwd -P)"
-migrate_state_to "$cand" "$rel/user-config.toml" "${live_rel:+$live_rel/venv/bin/steuermaschine}" "${live_rel:+$live_rel/user-config.toml}" 2>&1 | sed 's/^/    /' >&2
-[ "${PIPESTATUS[0]}" = 0 ] || die "the state could not be migrated; nothing switched (the lines above name the path; run bin/promote again once it is fixed)"
+if [ -n "$moves" ]; then
+  say "   state: move the state files to the names of this release (self migrate-state; each rename is logged)"
+  migrate_state_to "${releases[@]}" 2>&1 | sed 's/^/    /' >&2
+  [ "${PIPESTATUS[0]}" = 0 ] || die "the state could not be migrated; nothing switched (the lines above name the path; run bin/promote again once it is fixed)"
+fi
 
 # ngjd: hold the writers' lock exclusively through the switch. Every write command holds it shared, so this waits for
-# all of them, whatever their names (busy_steps above stays until the lock is proven on the Mini).
-if [ "$force" = 1 ]; then
+# all of them, whatever their names (busy_steps above stays until the lock is proven on the Mini). Only when state moves.
+if [ -z "$moves" ]; then
+  say "   state: nothing moves, so running commands go on in the release they began with"
+elif [ "$force" = 1 ]; then
   say "   writers' lock: not taken (--force-during-run)"
 elif [ -n "$writers" ]; then
   hold_writers "$rel/venv/bin/python" "$writers/writers.lock" "$SM_SWITCH_HOLD" || die "a write command still runs after ${SM_SWITCH_HOLD}s; nothing switched. Run bin/promote again, or: bin/promote --force-during-run"
@@ -188,9 +196,9 @@ verdict_holds "$rel/venv/bin/python" "$stable" "$here" "$full" "$rel/src/bin/pro
 say "5/5 switch"
 install_launcher "$stable" || die "the launcher could not be written"
 point_current "$stable" "$id" || die "switch failed"
-mkdir -p "$HOME/.local/bin"
-ln -sfn "$stable/bin/sm" "$HOME/.local/bin/sm"
+link_sm "$stable" || die "~/.local/bin/sm could not be written"
 release_writers   # the new release is live: waiting write commands go on
+[ -n "$moves" ] || tidy_state "$cand" "$rel/user-config.toml" | sed 's/^/    /' >&2
 loops="$(grep -lE "steuermaschine-stable|\.local/bin/sm<|/sm</string>" "$HOME"/Library/LaunchAgents/*.plist 2>/dev/null)"
 if [ -n "$loops" ]; then
   say "loops that run sm: restarting them on the new release"

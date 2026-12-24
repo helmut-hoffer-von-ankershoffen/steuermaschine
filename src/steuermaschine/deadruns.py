@@ -4,7 +4,7 @@ GitHub kept a run of 7 Dec 2026 `queued` for weeks, without a job, and refused t
 that asks "does a run still go?" waited for it: a runner host was never updated, a queue looked starved. A run that has
 been queued for more than a day and has no job is dead. Many readers ask, in many ways, but every one through the
 process runner of the command; so the rule sits there: `gh run list --json ...` and `gh api .../actions/runs?...` answer
-without the dead runs, and one line on stderr names each, once per process.
+without the dead runs. Nothing says so: nobody can do anything about one (a line of it in every command, for weeks).
 
 What cannot be proved dead stays in the answer: a run whose jobs cannot be read, an answer cut into pages, a `--jq`.
 """
@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import json
 import re
-import sys
 from collections.abc import Callable
 from datetime import datetime
 from typing import Any
@@ -22,7 +21,7 @@ from .protocols import Result
 
 DEAD_AFTER = 24 * 3600.0  # seconds; GitHub starts a queued job of its own machines within minutes, or fails it after a day
 LISTING = re.compile(r"/?repos/([^/?]+/[^/?]+)/actions/(?:workflows/[^/?]+/)?runs(?:\?(.*))?")
-NEEDED = ("databaseId", "status", "createdAt", "startedAt", "updatedAt", "workflowName", "headBranch")
+NEEDED = ("databaseId", "status", "createdAt", "startedAt", "updatedAt")
 SHAPED = ("-q", "--jq", "-t", "--template", "--paginate", "-i", "--include")  # the answer is not the plain JSON
 HERE = "{owner}/{repo}"  # gh fills it in from the folder it runs in
 
@@ -66,12 +65,11 @@ def _when(row: dict[str, Any]) -> float | None:
 
 
 class DeadRuns:
-    """`run` in front of a process runner's own `run`; it remembers for one process what is dead and what it has said."""
+    """`run` in front of a process runner's own `run`; it remembers for one process what is dead."""
 
-    def __init__(self, run: Callable[..., Result], now: Callable[[], float], say: Callable[[str], Any] | None = None) -> None:
-        self._run, self._now, self._say = run, now, say or (lambda text: print(text, file=sys.stderr, flush=True))
+    def __init__(self, run: Callable[..., Result], now: Callable[[], float]) -> None:
+        self._run, self._now = run, now
         self._dead: dict[int, bool] = {}
-        self._said: set[int] = set()
 
     def run(self, argv: list[str], cwd: str | None = None, timeout: float | None = None, env: dict[str, Any] | None = None) -> Result:
         repo, kind = listing(argv)
@@ -95,20 +93,10 @@ class DeadRuns:
             return found
         kept = [row for row in rows if row not in dead]
         if kind == "list":
-            self._tell(dead)
             return Result(found.rc, json.dumps([{name: row[name] for name in asked if name in row} for row in kept]), found.err)
         if not dead or data.get("total_count") != len(rows):  # one page of several: its count could not be right
             return found
-        self._tell(dead)
         return Result(found.rc, json.dumps({**data, "total_count": len(kept), "workflow_runs": kept}), found.err)
-
-    def _tell(self, dead: list[dict[str, Any]]) -> None:
-        new: dict[Any, dict[str, Any]] = {row.get("databaseId", row.get("id")): row for row in dead}
-        names = [f"{number} ({row.get('workflowName', row.get('name'))} on {row.get('headBranch', row.get('head_branch'))}, since "
-                 f"{str(row.get('createdAt', row.get('created_at')))[:10]})" for number, row in new.items() if number not in self._said]
-        self._said.update(new)
-        if names:
-            self._say(f"sm: left out, queued for more than a day without a job, GitHub never starts it: {', '.join(names)}")
 
     def _is_dead(self, row: dict[str, Any], gh: str, repo: str, cwd: str | None, env: dict[str, Any] | None) -> bool:
         number, moved = row.get("databaseId", row.get("id")), _when(row)

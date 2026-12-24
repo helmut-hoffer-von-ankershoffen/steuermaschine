@@ -1,7 +1,6 @@
 """Guarded compressed focused registry admission; prepare is read-only, apply is exact-pinned.
 
-No migration, generic writer, automatic rollback or remote CAS is provided; retirement of entries of closed heads is
-admission_lib/focused_collect.py (`sm head slots collect`, pzos).
+No migration, generic writer, automatic rollback or remote CAS is provided.
 Nonconsumer exceptions require independently reviewed immutable source receipts, never names.
 """
 from __future__ import annotations

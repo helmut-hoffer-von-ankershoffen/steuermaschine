@@ -359,22 +359,31 @@ set -u
 export PYTHONDONTWRITEBYTECODE=1
 . "$LIB"
 trap clear_switch_pending EXIT
-# While it only waits it announces nothing, so everybody works on; the follower asks again every five minutes.
-wait_idle "$SM_SWITCH_WAIT" 5 >/dev/null || { echo "follow: an admission or release step still runs after ${SM_SWITCH_WAIT}s" >&2; exit 75; }
-wait_checks "$VERIFIER_PYTHON" "$(dirname "$WRITERS_LOCK")"
-wait_quiet "$VERIFIER_PYTHON" "$WRITERS_LOCK" "$SM_SWITCH_WAIT" || echo "follow: write commands followed each other for ${SM_SWITCH_WAIT}s; new ones wait now for up to ${SM_SWITCH_HOLD}s" >&2
-mark_switch_pending || echo "follow: (the switch-pending file could not be written)" >&2
-"$VERIFIER_PYTHON" -I "$STABLE/bin/verify_canary.py" "$REL" "$SEAL" || { echo "follow: canary environment changed before the switch" >&2; exit 1; }
 live=""; [ -x "$STABLE/current/venv/bin/steuermaschine" ] && live="$(cd "$STABLE/current" && pwd -P)"
-moved="$(mktemp)" || exit 1
-migrate_state_to "$REL/venv/bin/steuermaschine" "$REL/user-config.toml" "${live:+$live/venv/bin/steuermaschine}" "${live:+$live/user-config.toml}" > "$moved" 2>&1
-code=$?; cat "$moved" >&2
-# a write command (it holds the writers' lock shared) still runs after migrate-state's wait: a wait, not a failure
-if [ "$code" != 0 ]; then grep -q "a write command still runs" "$moved" && { rm -f "$moved"; exit 75; }; rm -f "$moved"; exit 1; fi
-rm -f "$moved"
+releases=("$REL/venv/bin/steuermaschine" "$REL/user-config.toml" "${live:+$live/venv/bin/steuermaschine}" "${live:+$live/user-config.toml}")
+moves="$(state_to_move "${releases[@]}")"
+if [ -n "$moves" ]; then
+  echo "follow: $ID moves state, so the switch waits for the commands that write: $(head -3 <<<"$moves" | paste -sd ';' -)" >&2
+  # While it only waits it announces nothing, so everybody works on; the follower asks again every five minutes.
+  wait_idle "$SM_SWITCH_WAIT" 5 >/dev/null || { echo "follow: an admission or release step still runs after ${SM_SWITCH_WAIT}s" >&2; exit 75; }
+  wait_checks "$VERIFIER_PYTHON" "$(dirname "$WRITERS_LOCK")"
+  wait_quiet "$VERIFIER_PYTHON" "$WRITERS_LOCK" "$SM_SWITCH_WAIT" || echo "follow: write commands followed each other for ${SM_SWITCH_WAIT}s; new ones wait now for up to ${SM_SWITCH_HOLD}s" >&2
+  mark_switch_pending || echo "follow: (the switch-pending file could not be written)" >&2
+fi
+"$VERIFIER_PYTHON" -I "$STABLE/bin/verify_canary.py" "$REL" "$SEAL" || { echo "follow: canary environment changed before the switch" >&2; exit 1; }
+if [ -n "$moves" ]; then
+  moved="$(mktemp)" || exit 1
+  migrate_state_to "${releases[@]}" > "$moved" 2>&1
+  code=$?; cat "$moved" >&2
+  # a write command (it holds the writers' lock shared) still runs after migrate-state's wait: a wait, not a failure
+  if [ "$code" != 0 ]; then grep -q "a write command still runs" "$moved" && { rm -f "$moved"; exit 75; }; rm -f "$moved"; exit 1; fi
+  rm -f "$moved"
+fi
 install_launcher "$STABLE" || exit 1
 point_current "$STABLE" "$ID" || exit 1
-mkdir -p "$HOME/.local/bin" && ln -sfn "$STABLE/bin/sm" "$HOME/.local/bin/sm"
+link_sm "$STABLE" || exit 1
+[ -n "$moves" ] || tidy_state "$REL/venv/bin/steuermaschine" "$REL/user-config.toml" >&2
+exit 0
 """
 
 
@@ -622,9 +631,11 @@ def follow_once(stable: Path, clone: Path, home: Path, run: Run, api_get: Callab
 # coordinator runs it through STABLE/bin/sm-canary; every builder's `bin/sm` stays on `current` (it is not rewritten
 # before the swap). A stable release's sm appends each of its exit 70 (a tool error) to STABLE/exits.log as
 # `EPOCH RELEASE 70` (steuermaschine.app.record_tool_error). No exit 70 of the canary and a
-# green probe for one tick: the symlink `current` swaps, unless a release driver step holds the release runner's lock
-# (the swap waits; nobody else does). A Core release between its cut and LIVE-OK is no reason to wait: sm is internal
-# and must be current on every Mac (owner rule 12-12); a running process tree keeps its release (STEUERMASCHINE_PINNED).
+# green probe for one tick: the symlink `current` swaps. It waits for no command: a running process tree keeps its release
+# (STEUERMASCHINE_PINNED), and no release directory is ever deleted here. Two exceptions, where the swap waits and nobody
+# else does: a release driver step holds the release runner's lock, and a release that moves state (state_to_move in
+# bin/promote_lib.sh) waits for the commands that write. A Core release between its cut and LIVE-OK is no reason to wait:
+# sm is internal and must be current on every Mac (owner rule 12-12).
 # Within WATCH_SECONDS after a swap, STALL_COUNT exit 70 of the new release within STALL_SECONDS (the tool-stall alarm)
 # set `current` back to `previous` by bin/rollback. A canary that fails or a release that is rolled back is rejected: STABLE/rejected/vX, and on GitHub a prerelease that is no longer Latest.
 CANARY_SECONDS = int(os.environ.get("SM_CANARY_SECONDS", "300"))  # one follower tick (launchd: every 5 min)
@@ -944,7 +955,7 @@ def canary_tick(stable: Path, clone: Path, home: Path, run: Run, at: float, get:
                           env=lib_env(clone, stable, home, REL=str(rel), ID=rel.name, VERIFIER_PYTHON=sys.executable, SEAL=meta["environment"],
                                       WRITERS_LOCK=str(Path(writers) / "writers.lock")))
     if done.returncode == 75:
-        raise Wait(hold(stable, tag, "a write step still runs (the switch waited for it); the next run swaps", False, at))
+        raise Wait(hold(stable, tag, "a write step still runs (the switch waited for it, for this release moves state); the next run swaps", False, at))
     if done.returncode != 0:
         raise Refused(f"the swap to {tag} failed with exit {done.returncode}; the lines above say why")
     point(stable, "canary", None)

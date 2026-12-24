@@ -43,7 +43,7 @@ class Refill(Model):
         return [f"{self.in_progress} in progress, {self.free_slots} free slots, {self.ready} ready, load {self.load:.0f}", *self.dead, *self.start]
 
 
-@native("beads refill", writes=False, replaces=("hz-refill",), help=H(
+@native("work refill", writes=False, replaces=("hz-refill",), help=H(
     "Ready issues against free builder slots: owners that stopped, and which issue to start next with which agent tier.",
     "Use when a builder finished or stopped, and at every tick while slots are free.",
     "nothing (read-only: the issue tracker, open pull requests, the agent routing table, the load).",

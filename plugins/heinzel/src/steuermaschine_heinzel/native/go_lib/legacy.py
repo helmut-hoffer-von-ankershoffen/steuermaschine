@@ -223,12 +223,6 @@ def admission_receipt_heads(root: Path) -> list[str]:
     return sorted({m[1] for n in names if (m := re.match(r"head-([0-9a-f]{40})-", n))})
 
 
-def slot_sizes_cache(root: Path) -> dict | None:
-    """hz-status-slots.json: {at, sizes} as the hourly table cached it."""
-    data = _json_or(root / "status-slots.json")
-    return data if isinstance(data, dict) and isinstance(data.get("sizes"), dict) else None
-
-
 def next_claims(root: Path, now: float) -> dict:
     """hz-next-claims.json: {key: {owner, until, at}}, only the live claims (the next-actions tool wrote them)."""
     data = _json_or(root / "next-claims.json", {})

@@ -89,14 +89,14 @@ def test_agents_commands_add_once_list_and_need_the_table(tmp_path):
     table = tmp_path / "research" / "agent-ids.md"
     table.write_text("# Agents\n\n| Bead | Work | Agent | Model |\n|---|---|---|---|")
     rt = app_runtime(tmp_path)
-    done = invoke(rt, ["beads", "agents", "add", "ligy", "796", "a9b4", "sonnet", "reviewer"])
+    done = invoke(rt, ["work", "agents", "add", "ligy", "796", "a9b4", "sonnet", "reviewer"])
     assert done.stdout == "| ligy | PR #796 reviewer | a9b4 | sonnet |\n" and table.read_text().endswith("|---|---|---|---|\n| ligy | PR #796 reviewer | a9b4 | sonnet |\n")
-    assert invoke(rt, ["beads", "agents", "add", "ligy", "796", "a9b4", "sonnet"]).stdout == "already listed: a9b4\n"
-    assert invoke(rt, ["beads", "agents", "add", "x", "-", "b7", "opus"]).stdout == "| x | - | b7 | opus |\n"
-    listed = m.AgentRows.model_validate(json.loads(invoke(rt, ["--format", "json", "beads", "agents", "list"]).stdout))
+    assert invoke(rt, ["work", "agents", "add", "ligy", "796", "a9b4", "sonnet"]).stdout == "already listed: a9b4\n"
+    assert invoke(rt, ["work", "agents", "add", "x", "-", "b7", "opus"]).stdout == "| x | - | b7 | opus |\n"
+    listed = m.AgentRows.model_validate(json.loads(invoke(rt, ["--format", "json", "work", "agents", "list"]).stdout))
     assert listed.rows[-1] == "| x | - | b7 | opus |" and len(listed.rows) == 3
     other = tmp_path / "other.md"
-    assert invoke(app_runtime(tmp_path, agents_table=str(other)), ["beads", "agents", "list"]).exit_code == 2
+    assert invoke(app_runtime(tmp_path, agents_table=str(other)), ["work", "agents", "list"]).exit_code == 2
 
 
 ADDER = """
@@ -162,5 +162,5 @@ def test_agents_add_command_refuses_an_unusable_table_with_exit_1(tmp_path):
     table = tmp_path / "research" / "agent-ids.md"
     table.write_text("not a table\n")
     lock = tmp_path / "elsewhere.lock"
-    done = invoke(app_runtime(tmp_path, agents_lock_file=str(lock)), ["beads", "agents", "add", "x", "1", "c1", "opus"])
+    done = invoke(app_runtime(tmp_path, agents_lock_file=str(lock)), ["work", "agents", "add", "x", "1", "c1", "opus"])
     assert done.exit_code == 1 and "has no table row" in done.stderr and table.read_text() == "not a table\n" and lock.exists()
