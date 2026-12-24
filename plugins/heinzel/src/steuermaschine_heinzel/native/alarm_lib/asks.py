@@ -11,13 +11,13 @@ is dropped and the alarm holds again. Without an ack every open ask bead is new.
 
 from __future__ import annotations
 
-import json
 import time
 from typing import Any
 
 from pydantic import BaseModel, Field
 
-from ..coord_lib.base import child_env, tracker_dir
+from ..tasks_lib import schema
+from ..tasks_lib.beads import Tracker
 from .rules import alarm, stamp
 
 KEY = "asks:open"
@@ -32,22 +32,11 @@ class AskAlarmSettings(BaseModel):
                                   "each on the queue tick, after `sm work lint --fix` repaired the mechanical ones.")
 
 
-def read_beads(commands: Any, settings: Any, labels: list[str]) -> list[dict[str, Any]]:
+def read_beads(rt: Any, labels: list[str]) -> list[dict[str, Any]]:
     """The open beads with any of `labels` or with the bead schema's `via=owner` (the backfill moves the owner-ask
-    label there), from the tracker, each once. Raises RuntimeError when it cannot be read."""
-    out: dict[str, dict[str, Any]] = {}
-    for query in (["--label-any", ",".join(labels)], ["--metadata-field", "via=owner"]):
-        done = commands.run(["bd", "list", "--status", "open", *query, "--json", "--limit", "0"], cwd=str(tracker_dir(settings)), env=child_env(settings), timeout=60)
-        if done.rc:
-            raise RuntimeError(f"bd exited {done.rc}")
-        try:
-            found = json.loads(done.out[done.out.index("["):]) if "[" in done.out else []
-        except ValueError:
-            raise RuntimeError("bd list is not JSON") from None
-        for b in found if isinstance(found, list) else []:
-            if isinstance(b, dict):
-                out.setdefault(str(b.get("id")), b)
-    return list(out.values())
+    label there). From the export of the tracker, else from the tracker; Refuse when neither can be read."""
+    wanted = set(labels)
+    return [b for b in Tracker(rt).jl("open", strict=True) if wanted & set(schema.labels(b)) or schema.metadata(b).get("via") == "owner"]
 
 
 SEEN = "asks-seen"  # the ask beads the unacknowledged alarm showed: {"at": time, "ids": [...]}
@@ -71,11 +60,12 @@ def build(labels: list[str], total: int, new: int) -> dict[str, Any] | None:
     return alarm("ALERT", KEY, f"{total} open {'/'.join(labels)} beads, {new} new since the last ack; sm work list all")
 
 
-def record(commands: Any, store: Any, settings: Any, labels: list[str], now: float | None = None) -> dict[str, Any] | None:
-    """Read the tracker and record the one alarm (cleared when no ask bead is open). Returns the alarm, or None."""
+def record(rt: Any, labels: list[str], now: float | None = None) -> dict[str, Any] | None:
+    """Read the beads and record the one alarm (cleared when no ask bead is open). Returns the alarm, or None."""
     from ..queue_lib import stall
 
-    beads = read_beads(commands, settings, labels)
+    store = rt.providers.store
+    beads = read_beads(rt, labels)
     acks = store.load("alarms", "acks") or {}
     acked_at = acks.get(KEY)
     total, new = counts(beads, float(acked_at) if isinstance(acked_at, int | float) else None, store.load("alarms", SEEN))

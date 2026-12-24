@@ -553,9 +553,10 @@ def test_ship_records_the_worktree_on_a_bead_in_building_or_review_only(tmp_path
 def test_show_and_stats_display_the_worktree(tmp_path):
     building = at("building", id=P + "bld")
     c = world([good(), building])
-    c.on(["bd", "show"], lambda argv: ok([building]) if "--json" in argv else ok(f"{P}bld · title\nmore\n"))
+    c.on(["bd", "show"], ok([building]))
     rt = app_runtime(tmp_path, c, core_repo_dir=str(tmp_path / "core"))
-    assert invoke(rt, ["work", "show", "bld"]).stdout == f"{P}bld · title\nworktree: {TREE}\nmore\n"
+    shown = invoke(rt, ["work", "show", "bld"]).stdout.splitlines()
+    assert shown[:2] == [f"{P}bld  {building['title']}  [P2 in_progress]", f"worktree: {TREE}"] and "DESCRIPTION" in shown
     out = invoke(rt, ["work", "stats", "--by", "worktree"]).stdout.splitlines()
     assert out[0] == "worktree  mini 1" and out[1].split() == ["bld", "building", "builder-1", TREE]
     data = json.loads(invoke(rt, ["work", "stats", "--json"]).stdout)

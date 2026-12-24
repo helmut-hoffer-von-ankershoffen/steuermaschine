@@ -131,13 +131,8 @@ class Schema:
         return given or self.releases().newest() or ""
 
     def everything(self) -> list[dict[str, Any]]:
-        """Every bead, closed ones included, from one `bd list --all` (plain `bd list` leaves out pinned beads)."""
-        out = self.t.run("bd", "list", "--all", "--json", "--limit", "0")
-        try:
-            found = json.loads(out)
-        except ValueError:
-            raise Refuse("the tracker's bead list is not JSON", "sm work list all") from None
-        return [r for r in (found if isinstance(found, list) else found.get("issues", [])) if isinstance(r, dict)]
+        """Every bead, closed and pinned ones included."""
+        return self.t.everything()
 
     def rows(self) -> list[dict[str, Any]]:
         """The beads lint and stats judge: every bead that is not closed, pinned ones included (one scope for both)."""
@@ -583,6 +578,19 @@ class LintReport(Model):
         return [*(f"fixed {x}" for x in self.fixed), *(f.line() for f in self.findings)]
 
 
+def repairs(s: Schema, row: dict[str, Any]) -> list[tuple[list[str], str]]:
+    """What `lint --fix` writes on one bead: the arguments of each bd call, and what it changes in words."""
+    out = []
+    patch = due_iso(repair.fix(row, s.v))
+    if not patch.empty():
+        out.append((patch.args(row)[1:], " ".join(patch.fields())))
+    meta, releases = schema.metadata(row), s.releases()  # an open bead that missed its release aims at the next one, the fix the finding names
+    target = meta.get("target", "")
+    if row.get("status") != "closed" and target and not meta.get("fixed_in") and releases.published(target) and (later := releases.after(None)):
+        out.append((["update", str(row["id"]), "--set-metadata", f"target={later}"], f"target={later}"))
+    return out
+
+
 def lint(s: Schema, ids: list[str], rules: list[str], since: str = "", summary: bool = False, fix: bool = False, warnings: bool = True) -> LintReport:
     bad = [r for r in rules if r not in schema.RULES]
     if bad:
@@ -594,22 +602,14 @@ def lint(s: Schema, ids: list[str], rules: list[str], since: str = "", summary: 
         raise Refuse(f"--since {since!r} is not a date (YYYY-MM-DD)", "sm work lint --since 2026-11-30", code=USAGE)
     chosen = [r for r in rows if (not wanted or r.get("id") in wanted) and (after is None or (schema.stamp(r.get("created_at")) or 0) >= after)]
     fixed = []
-    if fix:
-        for row in chosen:
-            patch = due_iso(repair.fix(row, s.v))
-            if not patch.empty():
-                s.bd(*patch.args(row)[1:])
-                fixed.append(f"{suffix(str(row['id']), s.t.prefix)} {' '.join(patch.fields())}")
-        releases = s.context(rows).releases
-        for row in chosen:  # an open bead that missed its release aims at the next one, the fix the finding names
-            meta = schema.metadata(row)
-            target = meta.get("target", "")
-            if row.get("status") != "closed" and target and not meta.get("fixed_in") and releases.published(target) and (later := releases.after(None)):
-                s.bd("update", str(row["id"]), "--set-metadata", f"target={later}")
-                fixed.append(f"{suffix(str(row['id']), s.t.prefix)} target={later}")
-        if fixed:
-            rows = s.rows()
-            chosen = [r for r in rows if any(r.get("id") == c.get("id") for c in chosen)]
+    if fix and (todo := [str(row["id"]) for row in chosen if repairs(s, row)]):
+        with s.t.writing():
+            for full in todo:  # each bead as it is now, under the lock: what was listed may have changed since
+                for args, what in repairs(s, s.t.exact_record(full)):
+                    s.bd(*args)
+                    fixed.append(f"{suffix(full, s.t.prefix)} {what}")
+        rows = s.rows()
+        chosen = [r for r in rows if any(r.get("id") == c.get("id") for c in chosen)]
     ctx = s.context(rows)
     found = [f for row in chosen for f in schema.lint(row, s.v, ctx) if (not rules or f.rule in rules) and (warnings or f.level == "error")]
     counts: dict[str, int] = {}
@@ -641,7 +641,11 @@ class Backfill(Model):
 
 
 def exported(s: Schema) -> dict[str, list[dict[str, Any]]]:
-    """The comments of every bead, from one `bd export` (bd list carries only their count)."""
+    """The comments of every bead (`bd list` carries only their count): the export has them, `bd export` else."""
+    return s.t.read(lambda found: {str(row["id"]): list(row.get("comments") or []) for row in found.beads}, lambda: _exported(s))
+
+
+def _exported(s: Schema) -> dict[str, list[dict[str, Any]]]:
     out: dict[str, list[dict[str, Any]]] = {}
     for line in s.t.run("bd", "export").splitlines():
         try:

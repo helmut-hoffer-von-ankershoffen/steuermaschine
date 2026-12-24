@@ -142,7 +142,7 @@ def test_the_live_tick_requeues_a_rerun_entry(queue, monkeypatch, home):
     guarded_row(queue)
     seen = []
     monkeypatch.setattr(queue, "recheck_needs_work", lambda items, merge, rerun=False: seen.append(rerun))
-    for name in ("_main_rerun", "record_asks", "record_beadlint", "merge_direct", "record_flaky_main", "record_stale"):
+    for name in ("_main_rerun", "renew_beads", "record_asks", "record_beadlint", "merge_direct", "record_flaky_main", "record_stale"):
         monkeypatch.setattr(queue, name, lambda *a, **k: None)
     for module in ("unacquired", "held_main", "closed_rows", "red_alarm"):
         monkeypatch.setattr(getattr(queue, module), "tick", lambda q: None)

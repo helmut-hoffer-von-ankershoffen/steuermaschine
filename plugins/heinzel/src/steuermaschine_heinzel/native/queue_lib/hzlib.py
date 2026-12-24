@@ -705,14 +705,18 @@ def _flaky_live(bead: dict, today) -> bool:
 
 def flaky_node_ids() -> dict[str, str]:
     """Full test node ids (path.py::name[::name][param]) written in open, live beads labelled `flaky` -> bead id.
-    Deterministic: `bd list -l flaky --json`. No title, bare function name or job name ever matches. Any read problem -> {}."""
+    Deterministic: the beads labelled flaky, from the export of the tracker, else `bd list -l flaky --json`. No title, bare function name or job name ever matches. Any read problem -> {}."""
     from datetime import datetime, timezone
-    try:
-        out = subprocess.run(["bd", "list", "-l", "flaky", "--json"], capture_output=True, text=True, timeout=30,
-                             cwd=str(wire.records_dir()), check=False)
-        beads = json.loads(out.stdout) if out.returncode == 0 else []
-    except (OSError, ValueError, subprocess.SubprocessError):
-        return {}
+    beads = wire.beads()
+    if beads is not None:
+        beads = [b for b in beads if "flaky" in (b.get("labels") or [])]
+    else:
+        try:
+            out = subprocess.run(["bd", "list", "-l", "flaky", "--json"], capture_output=True, text=True, timeout=30,
+                                 cwd=str(wire.records_dir()), check=False)
+            beads = json.loads(out.stdout) if out.returncode == 0 else []
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return {}
     today = datetime.now(timezone.utc).date()
     found: dict[str, str] = {}
     for b in beads if isinstance(beads, list) else []:

@@ -199,8 +199,10 @@ def mark_bead(rt: Any, bead: str, worktree: str, live: bool, plan: prepare.Plan 
 
     try:
         key = handoffs.branch_key(plan.repo, plan.branch) if plan else ""
-        return [f"BEAD     {fields.mark_worktree(fields.Schema(rt), bead, worktree, key)}"]
-    except Refuse as exc:
+        s = fields.Schema(rt)
+        with s.t.writing():
+            return [f"BEAD     {fields.mark_worktree(s, bead, worktree, key)}"]
+    except (Refuse, Wait) as exc:
         return [f"BEAD     worktree not recorded on {bead}: {exc}"]
 
 

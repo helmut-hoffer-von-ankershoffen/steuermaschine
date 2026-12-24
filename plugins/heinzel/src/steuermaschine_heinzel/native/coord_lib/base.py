@@ -24,10 +24,12 @@ class CoordSettings(BaseModel):
                                                          "`sm status --write` moves old text into; none: research/log in the tracker's repository.")
     coord_tracker_dir: Path | None = Field(None, description="The repository whose issue tracker (bd) holds the beads; none: the directory of coord_document.")
     coord_bead_prefix: str = Field("heinzel-management-", description="Prefix of a full bead id; a short id gets it prepended.")
-    coord_tracker_sync: bool = Field(True, description="`sm work`: pull the tracker's Dolt remote before a write and push after it (off: this Mac's copy only).")
-    coord_tracker_remote: str = Field("origin", description="The tracker's Dolt remote that `sm work` syncs with; sync is off when the copy has no remote of this name.")
-    coord_tracker_sync_retries: int = Field(3, ge=1, le=10, description="Attempts of one tracker pull or push before it counts as offline (a conflict is never retried).")
-    coord_tracker_sync_read_minutes: int = Field(5, ge=0, description="`sm work` reads pull the tracker at most this often (minutes; 0: every read).")
+    coord_tracker_sync: bool = Field(True, description="The service's tick pulls the tracker's Dolt remote and pushes what changed (off: this Mac's copy only).")
+    coord_tracker_remote: str = Field("origin", description="The tracker's Dolt remote that the tick and `sm work sync` sync with; sync is off when the copy has no remote of this name.")
+    coord_tracker_sync_retries: int = Field(3, ge=1, le=10, description="Attempts of a pull by `sm work sync` before it counts as offline (a conflict is never retried; the tick tries once).")
+    coord_tracker_sync_read_minutes: int = Field(5, ge=0, description="The service's tick pulls the tracker at most this often (minutes; 0: every tick).")
+    coord_tracker_push_minutes: int = Field(10, ge=0, description="The service's tick pushes a changed tracker at most this often (minutes): no command can write during a push.")
+    coord_tracker_read_seconds: float = Field(10.0, gt=0, description="A read that finds no export (tracker.json in the state directory) asks the tracker itself, for at most this many seconds.")
     coord_tracker_sync_alarm_minutes: int = Field(30, ge=1, description="`sm status`: a Mac whose last tracker sync is older than this many minutes is an ALARM.")
     coord_tool_path: list[str] = Field([], description="Directories put in front of PATH for the child commands bd, gh and git. Empty: PATH as it is.")
 
@@ -68,6 +70,7 @@ def journal_lock(settings: Mapping[str, Any] | None) -> Path:
 
 
 def child_env(settings: Mapping[str, Any] | None) -> dict[str, str]:
-    """The environment of bd, gh and git: this process's, with the tool directories in front of PATH."""
+    """The environment of bd, gh and git: this process's, with the tool directories in front of PATH. bd sends no usage
+    report to its maker (it is on by default; `bd metrics` says OFF with this variable, checked on bd 1.3.4)."""
     front = [os.path.expanduser(str(d)) for d in setting(settings, "coord_tool_path")]
-    return child_environment(PATH=os.pathsep.join([*front, search_path()]))
+    return child_environment(PATH=os.pathsep.join([*front, search_path()]), BD_DISABLE_METRICS="1")

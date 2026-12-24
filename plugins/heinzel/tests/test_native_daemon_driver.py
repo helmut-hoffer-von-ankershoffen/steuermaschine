@@ -4,6 +4,7 @@ The hosts file and machine names are fictional; every process goes through the s
 
 import json
 import socket
+from datetime import UTC, datetime
 
 import pytest
 import test_native_queue_commands as queue_tests
@@ -11,6 +12,7 @@ import test_native_queue_commands as queue_tests
 from steuermaschine.protocols import Result
 from steuermaschine.testing import invoke
 from steuermaschine_heinzel.native import daemon, driver, queue
+from steuermaschine_heinzel.native.tasks_lib import sync
 
 gh, nothing_real, rt = queue_tests.gh, queue_tests.nothing_real, queue_tests.rt  # the queue command fixtures and sandbox
 
@@ -239,11 +241,17 @@ def bead(i, at="2026-12-20T10:00:00Z"):
     return {"id": i, "updated_at": at}
 
 
-def tracker_fake(gh, mine, theirs_before, theirs_after=None, rsync=Result(0, "", "")):
-    """bd on the driver, ssh to the follower (first list, then the list after the copy), rsync."""
+KNOWN = {"h": "c" * 32, "at": "2026-12-20 10:00:00"}  # a commit that both have
+
+
+def tracker_fake(gh, mine, theirs_before, theirs_after=None, rsync=Result(0, "", ""), own=[]):  # noqa: B006 - only read
+    """bd on the driver, ssh to the follower (first list, then the list after the copy; OWN: its writes that are not sent), rsync."""
     seen = [theirs_before, theirs_after if theirs_after is not None else theirs_before]
-    gh.on("dolt push", "")
-    gh.on("--exclude", rsync)
+    gh.on("dolt remote list", "origin\tfile:///remote\n").on("dolt pull", "").on("dolt push", "").on("dolt commit", "").on("kv set", "").on("kv list", "{}")
+    gh.on("--exclude", rsync).on("fetch origin", "")
+    heads = [{"ours": "a" * 32, "theirs": "b" * 32, "base": "b" * 32}]
+    gh.on("sql -r json", lambda argv: json.dumps({"rows": heads if "hashof" in argv[-1] else [{"n": 1}] if "count(*)" in argv[-1] else [*own, KNOWN] if argv[0] == "ssh" else [KNOWN]}))
+    gh.on("export", "".join(json.dumps(row) + "\n" for row in mine)).on("ready --json", "[]")
 
     def listing(argv):
         return json.dumps(mine if argv[0] == "bd" else seen.pop(0) if len(seen) > 1 else seen[0])
@@ -257,6 +265,10 @@ def driver_with_follower(rt, gh, hosts, monkeypatch):
     monkeypatch.setattr(socket, "gethostname", lambda: "Build-A.local")
     rt.settings.of("heinzel")["daemon_tracker_followers"] = ["build-b.example"]
     gh.on("pull --ff-only", "")
+    (rt.records / ".beads" / "embeddeddolt" / "tt" / ".dolt").mkdir(parents=True, exist_ok=True)
+    (rt.records / ".beads" / "metadata.json").write_text(json.dumps({"dolt_database": "tt"}))
+    rt.providers.clock.t = datetime(2026, 12, 22, tzinfo=UTC).timestamp()
+    rt.providers.store.save(sync.STATE_KIND, sync.STATE_KEY, sync.SyncState(queued=1, queued_since=rt.providers.clock.t - 60).model_dump())  # a write waits
     return gh
 
 
@@ -272,7 +284,8 @@ def test_the_driver_pushes_and_copies_its_tracker_to_a_follower_that_holds_nothi
     rsync = next(c for c in gh.calls if c[0] == "rsync")
     assert "--exclude=*.lock" in rsync and "--exclude=daemon.*" in rsync and "--delete" not in rsync
     assert rsync[-1].startswith("build-b.example:") and rsync[-1].endswith("/.beads/") and rsync[-2].endswith("/.beads/")
-    assert ["bd", "dolt", "push"] in gh.calls
+    pushes = [c for c in gh.calls if c[:3] == ["bd", "dolt", "push"]]
+    assert pushes == [["bd", "dolt", "push", "--remote", "origin", "--no-adopt"]]  # by the sync alone: the mirror has no push of its own
 
 
 def test_a_follower_in_step_is_left_alone_and_the_tick_says_nothing(rt, driver_with_follower):
@@ -294,6 +307,34 @@ def test_a_follower_with_a_bead_the_driver_lacks_or_a_newer_edit_is_an_alarm_and
     assert logged.count("tracker mirror: build-b.example holds 1 bead(s)") == 2  # a new alarm text is one note; the same text is not noted again
 
 
+def test_what_a_follower_wrote_just_now_is_on_its_way_and_no_alarm(rt, driver_with_follower):
+    """A write waits up to ten minutes for the follower's push and five for the driver's pull. Nothing is copied over it meanwhile."""
+    just_now = datetime.fromtimestamp(rt.providers.clock.t - 900, UTC).isoformat()
+    gh = tracker_fake(driver_with_follower, [bead("a")], [bead("a"), bead("z", just_now)])
+    doc = tick(rt)
+    assert doc["tracker"]["build-b.example"] == "waiting" and not any("mirror" in x for x in doc["lines"]) and not any(c[0] == "rsync" for c in gh.calls)
+    rt.providers.clock.t += 1000
+    assert tick(rt)["tracker"]["build-b.example"] == "alarm"
+
+
+@pytest.mark.parametrize("answer", [Result(1, "", "locked"), "", "{}", "no json"])
+def test_a_follower_that_does_not_say_what_it_has_written_is_an_alarm_and_keeps_its_tracker(rt, driver_with_follower, answer):
+    gh = tracker_fake(driver_with_follower, [bead("a"), bead("b")], [bead("a")])
+    gh.on("dolt sql -r json -q '", answer)  # as ssh gets it
+    doc = tick(rt)
+    assert doc["tracker"]["build-b.example"] == "alarm" and any("did not say what it has written; nothing was copied" in x for x in doc["lines"])
+    assert not any(c[0] == "rsync" for c in gh.calls)
+
+
+def test_a_follower_s_own_commit_waits_half_an_hour_then_is_an_alarm_and_a_change_without_a_commit_is_one_at_once(rt, driver_with_follower):
+    now = rt.providers.clock.t
+    for own, state in (({"h": "d" * 32, "at": f"{datetime.fromtimestamp(now - 900, UTC):%Y-%m-%d %H:%M:%S.123}"}, "waiting"),
+                       ({"h": "d" * 32, "at": f"{datetime.fromtimestamp(now - 1900, UTC):%Y-%m-%d %H:%M:%S}"}, "alarm"), ({"h": "config", "at": ""}, "alarm")):
+        gh = tracker_fake(driver_with_follower, [bead("a"), bead("b")], [bead("a")], own=[own])
+        doc = tick(rt)
+        assert doc["tracker"]["build-b.example"] == state and any("nothing was copied over them" in x for x in doc["lines"]) and not any(c[0] == "rsync" for c in gh.calls)
+
+
 def test_a_count_mismatch_after_the_copy_and_an_unreachable_follower_are_alarms(rt, driver_with_follower):
     tracker_fake(driver_with_follower, [bead("a"), bead("b")], [bead("a")], [bead("a")])
     doc = tick(rt)
@@ -304,12 +345,24 @@ def test_a_count_mismatch_after_the_copy_and_an_unreachable_follower_are_alarms(
     assert any("the copy to build-b.example failed: rsync: permission denied" in x for x in tick(rt)["lines"])
 
 
-def test_a_failed_push_and_an_unreadable_driver_list_are_alarms_and_copy_nothing(rt, driver_with_follower):
+def test_an_unreadable_driver_list_is_an_alarm_and_copies_nothing(rt, driver_with_follower):
     gh = tracker_fake(driver_with_follower, [bead("a")], [])
-    gh.on("dolt push", Result(1, "", "auth failed"))
     gh.on("list --all --json --limit 0", lambda argv: "not json" if argv[0] == "bd" else "[]")
     doc = tick(rt)
-    assert doc["tracker"] == {"push": "alarm", "driver": "alarm"} and not any(c[0] == "rsync" for c in gh.calls)
+    assert doc["tracker"] == {"push": "ok", "driver": "alarm"} and not any(c[0] == "rsync" for c in gh.calls)
+
+
+def test_a_push_that_fails_three_times_is_the_ticks_alarm_until_one_goes_through(rt, driver_with_follower):
+    gh = tracker_fake(driver_with_follower, [bead("a")], [bead("a")])
+    gh.on("dolt push", Result(1, "", "remote: error: GH007: Your push would publish a private email address.\nhint: ensure non-interactive auth is configured for GCM"))
+    found = []
+    for _ in range(3):
+        found.append(tick(rt))
+        rt.providers.clock.t += 1801
+    assert [doc["tracker"]["push"] for doc in found] == ["ok", "ok", "alarm"]
+    assert any(line.startswith("ALARM    The tracker has not reached GitHub yet: GitHub refuses the private email address.") for line in found[-1]["lines"])
+    gh.on("dolt push", "Push complete.")
+    assert tick(rt)["tracker"]["push"] == "ok"
 
 
 def test_the_mirror_is_off_without_followers_and_never_runs_off_the_driver(rt, gh, hosts):

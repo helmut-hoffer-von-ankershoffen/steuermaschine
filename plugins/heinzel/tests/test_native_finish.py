@@ -23,7 +23,7 @@ def run(tmp_path, c, data=ITEMS, *args):
     return invoke(app_runtime(tmp_path, c), ["work", "done-batch", str(path), *args])
 
 
-def test_batch_reads_only_by_default_then_syncs_once_with_individual_reasons(tmp_path):
+def test_batch_reads_only_by_default_then_writes_and_renews_the_export_once(tmp_path):
     c = tracker()
     preview = run(tmp_path, c)
     assert preview.exit_code == 0, preview.stderr
@@ -36,8 +36,8 @@ def test_batch_reads_only_by_default_then_syncs_once_with_individual_reasons(tmp
     assert [row["action"] for row in rows] == ["closed", "closed"]
     assert [row["evidence"] for row in rows] == [i["evidence"] for i in ITEMS]
     seq = verbs(c)
-    assert seq.count("pull") == seq.count("push") == 1
-    assert seq.index("pull") < seq.index("show") < seq.index("close") < seq.index("push")
+    assert "pull" not in seq and "push" not in seq  # the tick syncs
+    assert seq.count("export") == 1 and seq.index("show") < seq.index("close") < seq.index("export")
     assert seq[seq.index("show"):seq.index("update")].count("show") >= 2
     for item in ITEMS:
         full = "heinzel-management-" + item["bead"]

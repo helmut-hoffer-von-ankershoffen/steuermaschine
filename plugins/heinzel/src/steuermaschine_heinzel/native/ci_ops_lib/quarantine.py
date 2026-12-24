@@ -228,6 +228,10 @@ def flag_beads(flags, today, run=None, dry=False, failed=None):
         noted.append(key)
     if noted and not dry:
         WIRE.store.save(FLAGGED, str(today), done)
+        if run is _note and WIRE.tracker is None:  # written with the bd CLI: the reads see it
+            from ..queue_lib import wire as queue_wire
+
+            queue_wire.renew_beads()
     return noted
 
 

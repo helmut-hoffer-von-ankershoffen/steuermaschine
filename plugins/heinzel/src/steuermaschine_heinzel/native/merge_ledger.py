@@ -93,11 +93,18 @@ class MainProof(Model):
 def file_flakes(rt: Any, text: str) -> list[Filed]:
     """One `flaky: JOB` bead per job of the ledger lines: a new bead, or a note on the open one with that title."""
     tracker = beads.Tracker(rt)
+    if not (flakes := merge_tier.flakes(text)):
+        return []
+    with tracker.writing():  # the titles are read under the lock the new beads are written under: never a second bead of one job
+        return _filed(rt, tracker, flakes)
+
+
+def _filed(rt: Any, tracker: beads.Tracker, flakes: list[Any]) -> list[Filed]:
     open_by_title = {str(i.get("title")): str(i.get("id")) for i in tracker.jl(None) if i.get("status") != "closed"}
     done = []
     writer = fields.Schema(rt, "script", "merge-ledger", env={}, tty=False)
     repo = str(rt.settings.get("repo") or "")
-    for flake in merge_tier.flakes(text):
+    for flake in flakes:
         title = flaky_title(flake.job)
         if bead := open_by_title.get(title) or open_by_title.get(f"flaky: {flake.job}"):  # the old title form too
             tracker.note(bead, flake.line)

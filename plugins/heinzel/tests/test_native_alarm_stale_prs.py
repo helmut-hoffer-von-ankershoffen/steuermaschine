@@ -104,6 +104,7 @@ def test_the_tick_reads_the_stale_alarm_after_the_merges_with_a_short_timeout(mo
     23 December 2026) delays neither the merges nor the build timer."""
     order = []
     monkeypatch.setattr(queue_daemon, "_main_rerun", lambda auto: None)
+    monkeypatch.setattr(queue_daemon, "renew_beads", lambda: order.append("export"))
     monkeypatch.setattr(queue_daemon, "record_asks", lambda now: order.append("asks"))
     monkeypatch.setattr(queue_daemon, "record_beadlint", lambda now: order.append("beadlint"))
     monkeypatch.setattr(queue_daemon, "record_stale", lambda now: order.append("stale"))
@@ -112,5 +113,5 @@ def test_the_tick_reads_the_stale_alarm_after_the_merges_with_a_short_timeout(mo
 
     monkeypatch.setattr(auto_arm, "tick", lambda module: order.append("merges"))
     queue_daemon.tick(NOW)
-    assert order == ["merges", "stale", "timer", "asks", "beadlint"]
+    assert order == ["merges", "stale", "timer", "export", "asks", "beadlint"]
     assert queue_daemon.STALE_TIMEOUT <= 10

@@ -5,6 +5,9 @@ tracker's own parser shifts plain dates and times; old `due-YYYYMMDD-HHMM` label
 removed when a deadline is set. Notes are appended with the time and
 never replace history.
 
+A reading command reads the export of the tracker (export.py), so it never waits for the tracker's lock; what a command
+writes, it decides on the tracker itself (`exact_record`, and every read inside a write).
+
 Every call of the tracker is checked: a non-zero exit is a refusal that carries the tracker's own message, and nothing
 that would follow it runs (no ask row for a bead that was not created, no new due label when the old ones could not be
 removed). A bead id, given or printed by the tracker, must be the prefix plus a suffix of the project's form
@@ -16,16 +19,18 @@ from __future__ import annotations
 import json
 import re
 import time
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from steuermaschine import USAGE
+from steuermaschine import USAGE, WAITING
 from steuermaschine.engine import Refuse
 from steuermaschine.models import Model
 
 from ..coord_lib.base import child_env, setting, tracker_dir
-from . import schema, sync
+from . import export, schema, sync
 
 
 class TaskDone(Model):
@@ -105,6 +110,7 @@ class TaskShown(Model):
         return self.text.splitlines()
 
 
+READS = ("list", "show", "ready", "export", "search")
 SUFFIX = re.compile(r"[a-z0-9]{3,12}(?:\.[0-9]+)*")
 
 
@@ -132,9 +138,28 @@ def dts(i: dict[str, Any]) -> float | None:
     return None
 
 
+def rows_of(text: str) -> list[dict[str, Any]] | None:
+    """The beads in what a `bd ... --json` list printed, a line of words before it left out; None when that is no list."""
+    for start in (0, text.find("[")):
+        try:
+            found = json.loads(text[max(start, 0):])
+        except ValueError:
+            continue
+        rows = found.get("issues") if isinstance(found, dict) else found
+        return rows if isinstance(rows, list) and all(isinstance(row, dict) for row in rows) else None
+    return None
+
+
 class Tracker:
+    """The tracker of this project."""
+
+    limit = 60.0  # seconds for one call of the tracker
+    patience = sync.LOCK_WAIT_SECONDS  # seconds a write to this Mac's copy alone waits for the lock
+
     def __init__(self, rt: Any):
         s = rt.settings
+        self._export: export.Export | None = None
+        self.read_seconds = float(setting(s, "coord_tracker_read_seconds"))
         self.rt, self.commands, self.clock = rt, rt.providers.commands, rt.providers.clock
         self.root, self.prefix = str(tracker_dir(s)), str(setting(s, "coord_bead_prefix"))
         # bd finds its database by BEADS_DIR before the working directory: `sm work` then works from any directory.
@@ -148,10 +173,62 @@ class Tracker:
         """The tracker's stdout alone, for answers that are parsed: a warning on stderr never breaks the JSON."""
         return self._run(args, stdout_only=True)
 
+    # -- the export
+    def export(self, within: float | None = None) -> export.Export | None:
+        """The export this read uses. None: ask the tracker itself, because this command writes, there is no export, or it is
+        older than WITHIN seconds."""
+        if sync.writing():
+            return None
+        sync.before_bd()  # a read of `sm work` says when this copy and the remote drift apart
+        if self._export is None:
+            self._export = self._current()
+        found = self._export
+        return found if found is None or within is None or self.clock.now() - found.taken_at <= within else None
+
+    def _current(self) -> export.Export | None:
+        """The export with everything written so far. When something was written since, this read reads the database: it renews the
+        export, with a short limit. When the tracker does not answer, the read uses the old one and says what is missing."""
+        found, state = export.load(self.root), export.state(self.root)
+        if found is None or (state and found.state == state):
+            return found
+        syncing = sync.TrackerSync.of(self.rt)
+        if state:
+            if why := export.take(syncing, after=self.clock.now(), wait=self.read_seconds, limit=self.read_seconds):
+                self.say(f"tracker: the last write is missing here: the beads as of {sync.when(found.taken_at, self.clock.now())}; the tracker does not answer now ({why})")
+            return export.load(self.root) or found
+        if self.clock.now() - found.taken_at > export.LEFT_SECONDS:  # no tick renews it on this Mac
+            export.retry(syncing, self.read_seconds)
+            found = export.load(self.root)
+        if found is not None:
+            export.tell_age(found, self.clock.now(), self.say)
+        return found
+
+    def say(self, text: str) -> None:
+        getattr(self.rt, "say", lambda _text: None)(text)
+
+    def read[T](self, from_export: Callable[[export.Export], T | None], ask: Callable[[], T]) -> T:
+        """One read: from the export, where it knows the answer; else from the tracker."""
+        found = self.export()
+        known = None if found is None else from_export(found)
+        return ask() if known is None else known
+
+    @contextmanager
+    def writing(self) -> Iterator[None]:
+        """Around a write outside `sm work`'s own sync: the lock of this Mac's copy, and a new export after it."""
+        sync.before_bd()  # a command that syncs has the lock from here on
+        self._export = None  # what is read from now on is read under the lock, and after it from the new export
+        with sync.TrackerSync.of(self.rt).write(self.patience):
+            yield
+
     def _run(self, args: tuple[str, ...], stdout_only: bool) -> str:
-        sync.before_bd()  # inside `sm work`: the command's pull (and, for a write, the lock and the push at its end)
-        done = self.commands.run(list(args), cwd=self.root, env=self.env, timeout=60)
+        sync.before_bd()  # inside `sm work`: a write takes the lock here
+        reads = not sync.writing() and args[1] in READS
+        limit = min(self.limit, self.read_seconds) if reads else self.limit
+        done = self.commands.run(list(args), cwd=self.root, env=self.env, timeout=limit)
         text = str(done.out + done.err).strip()
+        if done.rc == 124 and reads:
+            raise Refuse(f"the tracker did not answer within {limit:g} s: another program holds it, and {export.FILE} does not have the answer",
+                         "sm work list all", code=WAITING)
         if done.rc != 0:
             said = " / ".join(text.splitlines()[-3:]) or "no output"
             raise Refuse(f"the tracker refused ({' '.join(args[:2])}, exit {done.rc}): {said}", "sm work show ID")
@@ -171,15 +248,25 @@ class Tracker:
         return time.strftime("%H:%M", time.localtime(self.clock.now()))
 
     def jl(self, status: str | None = None, ready: bool = False, strict: bool = False) -> list[dict[str, Any]]:
+        return self.read(lambda found: found.startable() if ready else found.select(status), lambda: self._listed(status, ready, strict))
+
+    def everything(self) -> list[dict[str, Any]]:
+        """Every bead, closed and pinned ones included."""
+        return self.read(lambda found: found.beads, self._everything)
+
+    def _everything(self) -> list[dict[str, Any]]:
+        found = rows_of(self.stdout("bd", "list", "--all", "--json", "--limit", "0"))
+        if found is None:
+            raise Refuse("the tracker's bead list is not JSON", "sm work list all")
+        return found
+
+    def _listed(self, status: str | None, ready: bool, strict: bool) -> list[dict[str, Any]]:
         out = self.stdout("bd", "ready", "--json") if ready else self.stdout("bd", "list", *(["--status", status] if status else []), "--json", "--limit", "0")
-        try:
-            d = json.loads(out)
-            return d if isinstance(d, list) else d.get("issues", [])
-        except Exception:
-            if strict:
-                said = (out.splitlines() or ["no output"])[0][:120]
-                raise Refuse(f"the tracker's bead list is not JSON ({said}); nothing changed", "sm work show ID") from None
-            return []
+        found = rows_of(out)
+        if found is None and strict:
+            said = (out.splitlines() or ["no output"])[0][:120]
+            raise Refuse(f"the tracker's bead list is not JSON ({said}); nothing changed", "sm work show ID")
+        return found or []
 
     def row(self, i: dict[str, Any], now: float | None = None) -> TaskRow:
         t = dts(i)
@@ -246,6 +333,11 @@ class Tracker:
     def exact(self, bead: str) -> str:
         return str(self.exact_record(bead)["id"])
 
+    def known(self, bead: str) -> dict[str, Any]:
+        """The record of `bead` for a command that only reads."""
+        full = self.bid(bead)
+        return self.read(lambda found: found.bead(full), lambda: self.exact_record(bead))
+
     def exact_record(self, bead: str) -> dict[str, Any]:
         """The record of `bead` only when the tracker knows exactly that bead: bd matches a partial id (`abc` finds
         `abcd`), so the id bd show resolves must be the one given. Refuses anything else before a write."""
@@ -292,16 +384,30 @@ class Tracker:
         return TaskList(rows=[self.row(i) for i in found], view=status)
 
     def show(self, bead: str) -> TaskShown:
-        """bd's own view; a bead with a metadata `worktree` gets it as the second line (bd show does not print metadata)."""
         full = self.bid(bead)
-        text = self.run("bd", "show", full)
-        try:
-            found = json.loads(self.run("bd", "show", full, "--json"))
-            row = (found if isinstance(found, list) else [found])[0]
-            tree = schema.metadata(row).get("worktree", "") if isinstance(row, dict) else ""
-        except (ValueError, IndexError, Refuse):
-            tree = ""
-        if tree:
-            first, _, rest = text.partition("\n")
-            text = f"{first}\nworktree: {tree}" + (f"\n{rest}" if rest else "")
-        return TaskShown(bead=bead, text=text[:1800])
+        return TaskShown(bead=bead, text="\n".join(described(self.known(full)))[:1800])
+
+
+def described(row: dict[str, Any]) -> list[str]:
+    """One bead as text: what it is, then its words, the newest note last."""
+    def section(name: str, text: Any) -> list[str]:
+        return ["", name, *(f"  {line}".rstrip() for line in str(text).strip().splitlines())] if str(text or "").strip() else []
+
+    def day(key: str) -> str:
+        return str(row.get(key) or "")[:10]
+
+    urgency = "?" if row.get("priority") is None else row["priority"]
+    head = f"{row['id']}  {row.get('title') or ''}  [P{urgency} {row.get('status') or '?'}]"
+    where = schema.metadata(row).get("worktree", "")
+    facts = [str(row.get("issue_type") or ""), f"for {row['assignee']}" if row.get("assignee") else "", f"created {day('created_at')} by {row.get('created_by') or '?'}" if day("created_at") else "",
+             f"updated {day('updated_at')}" if day("updated_at") else "", f"due {row['due_at']}" if row.get("due_at") else ""]
+    waits = [f"{d.get('type')} {d.get('depends_on_id')}" for d in row.get("dependencies") or [] if isinstance(d, dict)]
+    said = [f"{day_of(c)} {c.get('author') or '?'}: {c.get('text') or ''}" for c in row.get("comments") or [] if isinstance(c, dict)]
+    return [head, *([f"worktree: {where}"] if where else []), *([", ".join(facts)] if (facts := [x for x in facts if x]) else []),
+            *(["labels: " + ", ".join(schema.labels(row))] if schema.labels(row) else []), *([f"links: {', '.join(waits)}"] if waits else []),
+            *section("CLOSED", row.get("close_reason")), *section("DESCRIPTION", row.get("description")), *section("ACCEPTANCE", row.get("acceptance_criteria")),
+            *section("NOTES", row.get("notes")), *section("COMMENTS", "\n".join(said))]
+
+
+def day_of(comment: dict[str, Any]) -> str:
+    return str(comment.get("created_at") or "")[:16].replace("T", " ")

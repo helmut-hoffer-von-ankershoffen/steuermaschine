@@ -112,6 +112,7 @@ class Stamper:
 
     def __init__(self, rt: Any):
         s = rt.settings
+        self.rt = rt
         self.commands, self.clock, self.env = rt.providers.commands, rt.providers.clock, child_env(s)
         self.root, self.prefix = str(tracker_dir(s)), str(setting(s, "coord_bead_prefix"))
         self.on_stable: dict[str, bool] = {}  # asked once per tag
@@ -186,14 +187,10 @@ class Stamper:
         return result
 
     def sweep(self, version: str | None = None, dry: bool = False) -> StampSweep:
-        code, out = self.bd("list", "--status", "open", "--json", "--limit", "0")
-        try:
-            d = json.loads(out) if code == 0 else []
-            beads = d if isinstance(d, list) else d.get("issues", [])
-        except ValueError:
-            beads = []
+        from ..tasks_lib.beads import Tracker
+
         done: list[Stamped] = []
-        for b in beads:
+        for b in Tracker(self.rt).jl("open"):
             labels = b.get("labels") or []
             prs = merged_prs(labels)
             if not prs or is_released(labels):
