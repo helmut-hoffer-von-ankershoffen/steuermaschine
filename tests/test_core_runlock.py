@@ -10,7 +10,7 @@ import sys
 import pytest
 
 from steuermaschine.protocols import Result
-from steuermaschine.runlock import BY_LOAD, PUSH_COMMANDS, Policy, Refusal, Request, RunLock, stricter
+from steuermaschine.runlock import BY_LOAD, PUSH_COMMANDS, Policy, Refusal, Request, RunLock, alive, stricter
 from steuermaschine.testing import FakeClock
 
 
@@ -704,6 +704,14 @@ def test_the_exclusive_claim_tells_work_outside_the_lock_to_yield(tmp_path):
     rl, _ = lock(tmp_path, commands=Probe())
     assert rl.run(Request(argv=["git", "push"], exclusive=True)).status == "ran"
     assert seen[-1] == "an exclusive run (a release or critical-path push) holds the machine" and rl.exclusive_claim() == ""
+
+
+def test_a_process_this_one_may_not_signal_is_alive_and_an_ended_one_is_not(monkeypatch):
+    def refused(pid, signal):
+        raise PermissionError(1, "Operation not permitted") if pid == 7 else ProcessLookupError(3, "No such process")
+
+    monkeypatch.setattr(os, "kill", refused)
+    assert alive("7") and not alive("8") and not alive("not a pid")
 
 
 def test_a_fast_run_with_a_priority_goes_ahead_of_those_without(tmp_path):
