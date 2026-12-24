@@ -265,17 +265,15 @@ def _source(w: World) -> Any:
 PIPELINE_KINDS = ("runs.head.admit",)
 OPEN = ("finished", "superseded")
 HISTORY_DAYS = 2.0  # a run not updated for this long is history (setting go_history_days): its journal keeps it, go skips it
+# The steps of `sm head admit` today, as the pipeline names them (a test compares them: a step missing here hides its runs);
+# a run that names any other is state of the deleted admission. No import: it would bring the whole registry into each review unit.
+ADMIT_STEPS = ("check", "suite", "protected review", "pr", "queue")
 
 
 def from_deleted_admission(state: dict) -> bool:
-    """A head.admit run saved by the old admission (packet, prepare, plan steps): not work, so never a NEXT.
-    The steps of today are asked of the pipeline itself: a list of its own here once hid every run that had reached the suite."""
-    from ...pipelines.head_admit import pipeline
-
-    if state.get("pipeline") != "head.admit":
-        return False
-    today = {step.name for step in pipeline().steps}
-    return any(name not in today for name in [*(state.get("steps") or {}), *([state["running"]] if state.get("running") else [])])
+    """A head.admit run saved by the old admission (packet, prepare, plan steps): not work, so never a NEXT."""
+    named = [*(state.get("steps") or {}), *([state["running"]] if state.get("running") else [])]
+    return state.get("pipeline") == "head.admit" and any(name not in ADMIT_STEPS for name in named)
 
 
 def probe_pipelines(w: World) -> list[Any]:

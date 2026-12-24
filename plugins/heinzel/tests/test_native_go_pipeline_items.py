@@ -128,13 +128,13 @@ def test_the_probe_keeps_unfinished_runs_with_their_process_and_worktree_facts(m
 
 
 def test_a_run_at_any_step_of_todays_pipeline_is_seen():
-    """The probe had a list of its own: a run in its suite or at the protected review was taken for one of the deleted admission."""
+    """The probe's list lacked two steps: a run in its suite or at the protected review was taken for one of the deleted admission."""
     from types import SimpleNamespace
 
     from steuermaschine_heinzel.native.go_lib import probes
     from steuermaschine_heinzel.pipelines.head_admit import pipeline
 
     names = [step.name for step in pipeline().steps]
-    assert "suite" in names
+    assert tuple(names) == probes.ADMIT_STEPS
     runs = [{"pipeline": "head.admit", "key": name, "status": "waiting", "running": name, "steps": {name: {"status": "waiting"}}} for name in names]
     assert [row["key"] for row in probes.probe_pipelines(SimpleNamespace(runs=runs, sh=None))] == names
