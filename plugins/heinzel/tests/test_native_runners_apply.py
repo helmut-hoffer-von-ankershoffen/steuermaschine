@@ -460,6 +460,33 @@ def test_main_ci_or_a_release_in_flight_waits_and_drains_nothing(tmp_path, run):
     assert f"{run['name']} {run['id']} on {run['head_branch']}" in w.run().stdout
 
 
+MAIN_CI = {"id": 7, "name": "CI", "head_branch": "main", "status": "in_progress", "event": "push"}
+
+
+def test_with_another_host_at_work_main_ci_holds_no_drain_back(tmp_path):
+    """24 Dec 2026: main's CI ran without a pause for hours, so scripts reviewed in the morning reached no host."""
+    small, big = Host(tmp_path, "small", vms=2, jobs=1), Host(tmp_path, "big", vms=1, jobs=1)
+    w = World(tmp_path, [small, big], runs=[MAIN_CI])
+    out = w.apply()
+    assert out.exit_code == 0, out
+    assert "small: big keeps working for the 1 Core run(s) in flight" in out.stderr
+    assert "big: small keeps working for" in out.stderr  # restarted a moment ago: its VMs are still starting
+    assert small.log == big.log == ["stage", "switch", "restart on new", "finish"]
+
+
+@pytest.mark.parametrize("other", [
+    dict(vms=0),  # up, but it offers no VM (a laptop on battery)
+    dict(vms=2, supervisor="down"),
+    dict(vms=2, offline=True),
+    dict(vms_known=False),
+])
+def test_a_host_that_takes_no_jobs_lets_no_other_drain_during_main_ci(tmp_path, other):
+    w = World(tmp_path, [Host(tmp_path, "small", vms=2), Host(tmp_path, "big", files=FILES, **other)], runs=[MAIN_CI])
+    out = w.apply("--host", "small")
+    assert out.exit_code == 75 and "no other runner host is at work: small does not drain now" in out.stderr, out
+    assert not w.writes()
+
+
 def test_a_pull_requests_own_run_does_not_hold_a_drain_back(tmp_path):
     pr_only = [{"id": 10, "name": "Release freeze", "head_branch": "fix/x", "status": "queued", "event": "pull_request"}]
     assert World(tmp_path, [Host(tmp_path, "small")], runs=pr_only).apply().exit_code == 0
@@ -468,7 +495,7 @@ def test_a_pull_requests_own_run_does_not_hold_a_drain_back(tmp_path):
 @pytest.mark.parametrize("kwargs, said", [(dict(gh_fails=True), "HTTP 502"), (dict(truncated=True), "the queued runs were cut short")])
 def test_github_unreadable_or_cut_short_refuses_apply_but_not_the_dry_run(tmp_path, kwargs, said):
     w = World(tmp_path, [Host(tmp_path, "small")], **kwargs)
-    assert "hold a drain back: unknown (" in w.run().stdout
+    assert "hold the last working host back: unknown (" in w.run().stdout
     out = w.apply()
     assert out.exit_code == 1 and "cannot tell whether Core's main CI or a release run is in flight" in out.stderr and said in out.stderr
     assert not w.writes()
