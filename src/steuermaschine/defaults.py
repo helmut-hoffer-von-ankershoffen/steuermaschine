@@ -8,13 +8,15 @@ import locale
 import os
 import re
 import secrets
+import signal
 import subprocess
 import sys
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import Any
 
+from . import fetching
 from .deadruns import DeadRuns
 from .protocols import Busy, Prepared, Providers, Result
 
@@ -191,6 +193,32 @@ def _timeout_text(output: bytes | str | None) -> str:
     return output or ""
 
 
+GRACE = 5.0  # seconds that a git which reads from the remote gets to end by itself
+
+
+def _end(process: subprocess.Popen[str]) -> None:
+    """End PROCESS, which leads a group of its own, with all it started: asked first, killed after GRACE. git removes its lock files
+    when it is asked. As long as the process is not reaped, its number and that of its group belong to nobody else."""
+    for sign in (signal.SIGTERM, signal.SIGKILL):
+        if process.returncode is not None:
+            return
+        with suppress(ProcessLookupError, PermissionError):  # nothing of the group runs any more
+            os.killpg(process.pid, sign)
+        with suppress(subprocess.TimeoutExpired, UnicodeDecodeError):  # what it still says is not read
+            process.communicate(timeout=GRACE)  # until the last of the group has let go of the output
+
+
+def _run_read(argv: list[str], cwd: str | None, timeout: float | None, env: dict[str, Any] | None) -> subprocess.CompletedProcess[str]:
+    """`subprocess.run` for a git command that reads from the remote (`fetching.reads`), ended as `_end` says."""
+    with subprocess.Popen(argv, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True) as process:
+        try:
+            out, err = process.communicate(timeout=timeout)
+        except BaseException:  # its limit, or somebody ends sm at the keyboard: the group does not hear that by itself
+            _end(process)
+            raise
+        return subprocess.CompletedProcess(argv, process.returncode, out, err)
+
+
 class Subprocess:
     """The one process runner. Everything that starts a process goes through a `Commands` provider."""
 
@@ -214,7 +242,8 @@ class Subprocess:
     def run(self, argv: list[str], cwd: str | None = None, timeout: float | None = None, env: dict[str, Any] | None = None) -> Result:
         self._refuse_in_tests(argv)
         try:
-            p = subprocess.run(argv, cwd=cwd, timeout=timeout, env=env, capture_output=True, text=True, check=False)
+            p = _run_read(argv, cwd, timeout, env) if fetching.reads(argv) else subprocess.run(
+                argv, cwd=cwd, timeout=timeout, env=env, capture_output=True, text=True, check=False)
         except FileNotFoundError as exc:
             return Result(127, "", str(exc))
         except subprocess.TimeoutExpired as exc:
