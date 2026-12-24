@@ -160,7 +160,7 @@ def test_the_adopted_markers_are_read_and_never_written(tmp_path):
 
 # ----------------------------------------------------------------------------- the command, through the tree
 QUIET = "OK: no new crash report, tool environment unchanged (alarms and the ship path: sm go)"
-NOT_READ = "NOT READ: anomaly digest: not read here (PR lines: sm go and sm status; alarms: sm alarm check)"
+NOT_READ = "NOT READ: anomaly digest: not read here (PR lines: sm go and sm status; alarms: sm alarm list --check)"
 
 
 def report(tmp_path, name, age_seconds=0.0):

@@ -267,7 +267,8 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
 - Commands that nobody and nothing called for 30 days are gone: `sm timing gate`, `hosted` and `stages`, `sm ci classify`,
   `sm ci import-hosted`, `sm ci triage`, `sm ci quarantine`, `sm doc skills generate` and `link` (`sm self doc` prints every command
   with its help; no file stores it a second time), `sm doc section`, `sm doc checkpoint`, `sm doc velocity` and `velocity-record`,
-  `sm head preflight` (`sm check` is the local check), `sm head coverage`, `sm head junit`, `sm head review-brief`.
+  `sm head preflight` (`sm check` is the local check), `sm head coverage`, `sm head junit`, `sm head review-brief`,
+  `sm alarm check` (`sm alarm list --check`), `sm alarm asks` (the queue tick records that alarm).
 
 ### Fixed
 

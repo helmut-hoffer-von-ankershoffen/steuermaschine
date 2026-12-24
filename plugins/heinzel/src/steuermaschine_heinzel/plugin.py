@@ -16,7 +16,7 @@ from steuermaschine.hookspecs import hookimpl
 from .native.admission import AdmissionSettings
 from .native.affected import SelectSettings
 from .native.agents import AgentsSettings
-from .native.alarm_asks import AskAlarmSettings
+from .native.alarm_lib.asks import AskAlarmSettings
 from .native.asks import AsksSettings
 from .native.auto_review import AutoReviewSettings
 from .native.backfill import BackfillSettings

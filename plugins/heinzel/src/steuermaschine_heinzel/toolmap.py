@@ -12,7 +12,7 @@ RETIRED_TO = "retired-tools-2026-11-12/ next to the old tools directory"
 ROWS = [
     ToolMapRow(tool="hz-go", path="go", owner="heinzel-native-readonly", note="also what bare `sm` runs; `sm go focus add|list|done` passes through"),
     ToolMapRow(tool="hz-start", path="go", owner="heinzel-native-readonly", note="its orientation is bare `sm`; its timer inventory of another agent runtime is retired with it"),
-    ToolMapRow(tool="hz-tick", path="go", owner="heinzel-native-readonly", note="`sm go --view tick`: the anomaly digest, read-only (no CI deferral, no announcement, no bead note); --watch is sm alarm check, --pr is sm ci why"),
+    ToolMapRow(tool="hz-tick", path="go", owner="heinzel-native-readonly", note="`sm go --view tick`: the anomaly digest, read-only (no CI deferral, no announcement, no bead note); --watch is sm alarm list --check, --pr is sm ci why"),
     ToolMapRow(tool="hz-next", path="go", owner="heinzel-native-readonly", note="`sm go --view next`: ranked next actions, read-only (claims and the owner-message audit are not written); bead half moves to sm work refill"),
     ToolMapRow(tool="hz-status", path="status", owner="heinzel-native-status", note="hourly view: merge gate, PR table; the PR table alone: `sm go --view prs`", also=["go"]),
     ToolMapRow(tool="hz-wait", path="go", owner="heinzel-native-readonly", note="`sm go --view wait`: the biggest wait and what unblocks it; hosted, stages and the velocity log are not ported"),
@@ -61,7 +61,7 @@ ROWS = [
     ToolMapRow(tool="hz-verify", path="release verify", owner="heinzel-native-readonly", note="published surfaces"),
     ToolMapRow(tool="hz-chores", path="release after", owner="heinzel-native-queue-release", note="post-publish checklist", also=["work triage"]),
     ToolMapRow(tool="hz-stamp", path="work stamp", owner="heinzel-native-coord", note="release stamp on beads; the sweep after a publish is work stamp-released", also=["work stamp-released"]),
-    ToolMapRow(tool="hz-alarm", path="alarm check", owner="heinzel-native-readonly", note="stall and failure alarms; launchd runs check too", also=["alarm ack", "alarm list", "alarm clear", "alarm raise"]),
+    ToolMapRow(tool="hz-alarm", path="alarm list", owner="heinzel-native-readonly", note="stall and failure alarms; `--check` reads GitHub now", also=["alarm ack", "alarm list", "alarm clear", "alarm raise"]),
     ToolMapRow(tool="make screenshots", path="plugin gallery", owner="heinzel-native-ops", note="a heinzel-plugins gallery recapture: checks the target and capture script, runs it under the run lock, lists changed images; deterministic, no agent; sm check regenerates a stale gallery and sm ship commits it"),
     ToolMapRow(tool="hz-verify-mini", path="mini verify", owner="heinzel-native-readonly", note="prove the Mini runs an accepted release", also=["release verify --mini"]),
     ToolMapRow(tool="hz-leakwatch", path="mini leakwatch check", owner="heinzel-native-status", note="report and check read; sample appends to the samples file (reviewed write; launchd calls it)", also=["mini leakwatch report", "mini leakwatch sample"]),

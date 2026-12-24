@@ -79,7 +79,6 @@ RENAMES = [
     Renamed("ci sonar-close", "review sonar", stub=False), Renamed("ci main", "why main", stub=False),
     Renamed("runners apply", "self runners apply", stub=False),
     Renamed("ci why", "why", stub=False), Renamed("pr why", "why", stub=False), Renamed("queue why", "why", stub=False),
-    Renamed("ci why", "why", stub=False), Renamed("pr why", "why", stub=False), Renamed("queue why", "why", stub=False),
     Renamed("head merge-ready", "why", stub=False), Renamed("head sonar", "why", stub=False), Renamed("pr sonar", "why", stub=False),
     Renamed("release status", "why", stub=False),
     Renamed("head pr", "ship", stub=False), Renamed("head admit", "ship", stub=False), Renamed("release cut", "release", stub=False),

@@ -22,7 +22,7 @@ VERBS = ("next", "check", "ship", "review", "release", "why", "status", "flow", 
 # what launchd jobs, hooks and the release train run as child processes: hidden, never stubs
 CALLED = ("daemon queue", "daemon train", "daemon loadguard", "mini leakwatch sample", "guard git", "guard heavy", "guard uv", "gate run", "go",
           "release resume", "head ship", "queue add", "queue list", "ci defer", "ci deferred", "ci rerun", "release train resume-ci", "mini update",
-          "release verify", "release train status", "alarm asks")
+          "release verify", "release train status")
 
 
 def rows(tmp_path):

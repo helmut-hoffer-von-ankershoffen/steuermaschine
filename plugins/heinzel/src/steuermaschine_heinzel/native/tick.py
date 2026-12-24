@@ -154,7 +154,7 @@ def digest_lines() -> list[str] | None:
         lines += command.fn(**defaults).render()
     return lines
 
-DIGEST_MISSING = "anomaly digest: not read here (PR lines: sm go and sm status; alarms: sm alarm check)"
+DIGEST_MISSING = "anomaly digest: not read here (PR lines: sm go and sm status; alarms: sm alarm list --check)"
 
 
 class Tick(Model):
@@ -217,7 +217,7 @@ def queued_prs(root: Path | None) -> set[int]:
     "Alarms, the phase and the open PRs are not repeated here: bare `sm` shows them, ALERT lines first.\n"
     "This command never cancels or defers CI, never notifies, never writes a note and never acknowledges: it only looks.\n"
     "Acknowledge with the core: `sm alarm ack tick:crash` (crash reports) and `sm alarm ack tick:venv` (tool environment).\n"
-    "A deadline watch that needs exit 3 on an unacknowledged ALERT runs `sm alarm check`; this command always exits 0.\n"
+    "A deadline watch that needs exit 3 on an unacknowledged ALERT runs `sm alarm list --check`; this command always exits 0.\n"
     "Noise rules: watch-ignore.toml in the setting tick_research_dir. --raw prints the lines before the rules."))
 def tick(raw: bool = typer.Option(False, "--raw", help="The lines before the noise rules (reviewed and queued PRs already removed).")) -> Tick:
     rt = runtime()
