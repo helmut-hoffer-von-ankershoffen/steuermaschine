@@ -93,7 +93,8 @@ def recorded_alarms(providers: Any, settings: Any) -> list[Any]:
     "release candidate run with a failed or cancelled job; a release paused or stuck over 30 min; a fleet Mac that answers on the LAN\n"
     "but not over its ssh alias (Tailscale stopped; the line names the Mac and the `ssh NAME.local` fallback).\n"
     "Core's signed channel file missing or over 48 h old while CHANNEL_FILE is on (channel-file): after 7 days Beta and Dev Macs stop updating.\n"
-    "From the queue tick: a release workflow of Core broken (release-workflow:FILE); steuermaschine's own main red (sm-main-red:FILE, names the jobs).\n"
+    "From the queue tick: a release workflow of Core broken (release-workflow:FILE); steuermaschine's own main red (sm-main-red:FILE, names the jobs);\n"
+    "GitHub takes no noreply address from the account, so nothing is merged (merge-author, names the setting).\n"
     "From the performance samples: an hz process whose memory keeps growing (memory-leak:HOST:SERVICE), no samples at all (memory-watch-blind).\n"
     "WARN: admission blocked over 20 min by an uncovered run; focused registry slots under 4,000 B free, or one slot over 85 % (the registry only grows); a check that\n"
     "could not be read (`ALARM CHECK ... unavailable`). Alarms another source recorded are listed too."))

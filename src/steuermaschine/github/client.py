@@ -20,6 +20,7 @@ from typing import Any
 from urllib.parse import urlencode
 
 from ..protocols import Clock, Commands, Result
+from .author import masked
 
 TRANSIENT = re.compile(r"HTTP 5\d\d|time[d ]*out|connection (reset|refused)|unexpected EOF|\bEOF\b|TLS handshake|temporary failure|server error|bad gateway|"
                        r"service unavailable", re.I)
@@ -47,14 +48,14 @@ class Gh:
 
     @staticmethod
     def why(res: Result) -> str:
-        """A failed Result as one short reason."""
+        """A failed Result as one short reason, without an address in it."""
         if res.rc == 127:
             return "the gh CLI is not installed or not on PATH"
         if res.rc == 124:
             return f"gh {(res.err or '').strip() or 'timed out'}"
         lines = [ln.strip() for ln in (res.err or "").splitlines() if ln.strip()]
         text = lines[-1] if lines else f"gh exited {res.rc}"
-        return text.removeprefix("gh: ")[:240]
+        return masked(text.removeprefix("gh: "))[:240]
 
     def shown(self, args: list[Any]) -> str:
         """The command line as a person would type it, for dry runs."""

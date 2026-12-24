@@ -31,8 +31,9 @@ from pathlib import Path
 
 from . import wire  # moved: siblings are imported relatively, no sys.path entry
 from ... import environment  # moved: the process context is a typed model
-from . import direct, hzlib, main_plan  # noqa: E402
+from . import direct, hzlib, main_plan, merge_author  # noqa: E402
 from steuermaschine.config import child_environment
+from steuermaschine.github.author import masked
 from ... import state as statedir  # the plugin's state paths
 
 CORE = "helmut-hoffer-von-ankershoffen/heinzel"
@@ -71,12 +72,12 @@ def gh(*args: str) -> tuple[int, str]:
 
 
 def merge_diagnostic(text: str) -> str:
-    """Keep a bounded single-line failure reason for the queue and intervention log."""
+    """Keep a bounded single-line failure reason, without a credential or an address, for the queue and intervention log."""
     text = TERMINAL_ESCAPE.sub("", text)
     for token in environment.tokens().values():
         text = text.replace(token, "[redacted]")
     text = " ".join("".join(char if char.isprintable() else " " for char in text).split())
-    safe = MERGE_CREDENTIAL.sub("[redacted]", text).encode("utf-8")
+    safe = masked(MERGE_CREDENTIAL.sub("[redacted]", text)).encode("utf-8")
     if len(safe) > MAX_MERGE_DIAGNOSTIC_BYTES:
         return safe[:MAX_MERGE_DIAGNOSTIC_BYTES - 3].decode("utf-8", errors="ignore") + "..."
     return safe.decode("utf-8")
@@ -172,14 +173,28 @@ def release_acceptance_waiver(repo: str, pr: str, branch: str, head: str, rollup
     return waived
 
 
-def update(repo: str, pr: str) -> None:
-    gh("pr", "update-branch", pr, "-R", repo)
+def update(repo: str, pr: str) -> str:
+    """Main merged into the PR's branch: "" when GitHub made the merge, else why not. Not by GitHub's update-branch: it
+    takes no author address and shows the account's own."""
+    info = view(repo, pr, "headRefName,baseRefName,isCrossRepository")
+    if not info.get("headRefName") or not info.get("baseRefName"):
+        return "the names of its branches cannot be read"
+    if info.get("isCrossRepository") is not False:
+        return "its branch is in a fork"
+    code, out, commit = merge_author.merge_branch(gh, repo, info["headRefName"], info["baseRefName"], merge_author.SUBJECT)
     time.sleep(30)
+    if commit:
+        return ""
+    return merge_author.UP_TO_DATE if merge_author.nothing_new(code, out) else merge_diagnostic(out) or f"gh exit {code}"
 
 
 def train(repo: str, pr: str, ignore_freeze: bool = False, queue_core: bool = False, expected_head: str = "", pre_merge_guard: Callable[[], bool] | None = None,
           immediate_merge: bool = False, immutable_recovery: bool = False) -> tuple[bool, str]:
     """Returns (merged, detail): what happened, in the words printed."""
+    author, why = merge_author.read(repo)
+    if why:
+        print(f"#{pr} NOT merged, {why}", flush=True)
+        return False, why
     info = view(repo, pr, "state,isDraft,headRefOid,headRefName")
     branch = info.get("headRefName", "")
     if expected_head and info.get("headRefOid") != expected_head:
@@ -193,8 +208,8 @@ def train(repo: str, pr: str, ignore_freeze: bool = False, queue_core: bool = Fa
         main_plan.forget(pr)  # only a pass of the merge rule during this call counts
     if immutable_recovery and not (queue_core and expected_head and pre_merge_guard and immediate_merge):
         return False, "immutable recovery requires a guarded, immediate, head-pinned Core merge"
-    if not queue_core:
-        update(repo, pr)
+    if not queue_core and (why := update(repo, pr)) not in ("", merge_author.UP_TO_DATE):
+        print(f"#{pr} branch not updated: {why}", flush=True)
     merged, head, status, merge_failure = False, "", "", ""
     advisory = hzlib.advisory_checks(repo)
     polls = 0
@@ -219,7 +234,11 @@ def train(repo: str, pr: str, ignore_freeze: bool = False, queue_core: bool = Fa
         if immutable_recovery and status == "BEHIND":
             return False, "recovery head is behind protected main; preserve original evidence"
         if status == "BEHIND" and not queue_core:
-            update(repo, pr)
+            if merge_author.SETTING in (why := update(repo, pr)):
+                detail = f"behind main, and the branch was not updated: {why}"
+                print(f"#{pr} NOT merged, {detail}", flush=True)
+                return False, detail
+            merge_failure = "" if why in ("", merge_author.UP_TO_DATE) else f"the branch was not updated: {why}"  # tried again
             continue
         if status == "BEHIND" and not bad:  # a Core head behind main was not tested as the tree that merges: update it, CI runs again, requeue
             if queue_core and expected_head:
@@ -230,8 +249,9 @@ def train(repo: str, pr: str, ignore_freeze: bool = False, queue_core: bool = Fa
                         return False, "behind main: the pinned head is unchanged; update and obtain fresh checks and review"
                 except Exception as error:  # noqa: BLE001 - unreadable obligation never authorizes an update
                     return False, f"full PR obligation unavailable: {error}"
-            update(repo, pr)
             detail = "behind main: the branch was updated; its CI runs again, requeue once it is green"
+            if why := update(repo, pr):
+                detail = f"behind main, and the branch was not updated: {why}"
             print(f"#{pr} NOT merged, {detail}", flush=True)
             return False, detail
         if status == "UNKNOWN":  # GitHub is still computing it after another merge
@@ -286,16 +306,17 @@ def train(repo: str, pr: str, ignore_freeze: bool = False, queue_core: bool = Fa
                 print(f"#{pr} NOT merged, {why}", flush=True)
                 return False, why
             if obligation or immediate_merge:
-                # REST merges now or refuses; gh pr merge may silently enqueue for later.
-                code, output = gh("api", "--method", "PUT", f"repos/{repo}/pulls/{pr}/merge",
-                                  "-f", "merge_method=squash", "-f", f"sha={head}")
+                # The API merges now or refuses; gh pr merge may silently enqueue for later.
+                code, output = merge_author.merge_now(gh, repo, pr, head)
             else:
-                code, output = gh("pr", "merge", pr, "-R", repo, "--squash", "--match-head-commit", head)
+                code, output = gh("pr", "merge", pr, "-R", repo, "--squash", "--match-head-commit", head, "--author-email", author)
+                if code == 0:
+                    merge_author.taken()
             merged = code == 0
             if not merged:
                 merge_failure = f"gh pr merge exited {code}"
                 if reason := merge_diagnostic(output):
-                    merge_failure += f": {reason}"
+                    merge_failure += f": {merge_author.refusal(repo, reason)}"
                 outcome = read_back(repo, pr)  # a failed call may still have merged: never assume either way
                 if outcome == "merged":
                     print(f"#{pr} merged at {head[:8]} (read back after {merge_failure})", flush=True)

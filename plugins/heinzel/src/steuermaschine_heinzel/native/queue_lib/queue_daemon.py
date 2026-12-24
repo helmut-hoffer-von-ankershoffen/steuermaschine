@@ -95,7 +95,7 @@ from . import standstill  # noqa: E402
 from . import sonar_main  # noqa: E402
 from . import red_alarm  # noqa: E402
 from . import closed_rows  # noqa: E402
-from . import direct  # noqa: E402
+from . import direct, merge_author  # noqa: E402
 from . import held_main  # noqa: E402
 from . import main_red, overrides  # noqa: E402
 from . import branch_update, main_tip  # noqa: E402
@@ -1942,7 +1942,7 @@ def record_asks(now: float) -> None:
 
 def record_beadlint(now: float) -> None:
     """The net under the bead schema (`alarm_lib/beadlint.py`): lint and repair the beads created since the setting
-    alarm_lint_since, one ALERT per bead still failing. Reads bd only when it was touched; a failure is logged, never
+    alarm_lint_since, one WARN for those still failing. Reads bd only when it was touched; a failure is logged, never
     stops merges."""
     try:
         import importlib
@@ -2246,6 +2246,9 @@ def train_tick(now: float | None = None) -> None:
             log(f"{item['key']}: {detail}")
         if not merged and not plan_refusal and item["repo"] == hzlib.CORE and detail == merge.FREEZE_TIMEOUT:
             # Only the bounded freeze wait expired. Keep the existing pin and reassess from scratch next tick.
+            update(item["key"], detail=detail)
+            continue
+        if not merged and merge_author.SETTING in str(detail):  # nothing is wrong with the PR: it waits for the account's setting
             update(item["key"], detail=detail)
             continue
         if not merged and item.get("merge_unknown") and str(detail).startswith("skip: MERGED"):

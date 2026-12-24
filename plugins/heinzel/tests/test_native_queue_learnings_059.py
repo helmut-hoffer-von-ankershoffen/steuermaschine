@@ -140,7 +140,7 @@ def test_merge_state_unknown_is_asked_again_and_armed_once_clean(rt, gh):  # noq
     assert tick(rt).exit_code == 0
     assert items(rt)[-1]["status"] == "queued" and not merges(gh)
     assert tick(rt).exit_code == 0
-    assert merges(gh) == [f"pr merge 109 -R {SM} --squash --auto --match-head-commit {HEAD}"]
+    assert merges(gh) == [f"pr merge 109 -R {SM} --squash --auto --match-head-commit {HEAD} --author-email {hzlib.OWNER_EMAIL}"]
 
 
 def test_a_behind_pr_of_another_repository_is_never_updated_by_github(rt, gh):  # noqa: F811

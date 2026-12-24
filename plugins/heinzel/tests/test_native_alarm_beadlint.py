@@ -1,5 +1,5 @@
 """The net under the bead schema (alarm_lib/beadlint.py): the queue tick lints the beads created since the cut-over,
-repairs the mechanical findings, and records one ALERT per bead still failing, naming it and its fix command. It reads
+repairs the mechanical findings, and records one WARN for those still failing. It reads
 the tracker only when bd's last-touched mark changed. Lint and stats judge the same beads, pinned ones included."""
 
 import json
@@ -32,7 +32,7 @@ def recorded(tmp_path):
     return {k: v for k, v in json.loads((tmp_path / "alarm.json").read_text()).items() if k.startswith(beadlint.KEY)}
 
 
-def test_a_new_failing_bead_raises_one_alert_naming_it_and_its_fix_and_a_mechanical_one_is_repaired(tmp_path):
+def test_a_new_failing_bead_is_named_in_one_line_and_a_mechanical_one_is_repaired(tmp_path):
     broken = good(id=P + "bro", labels=["bug", "phase:clarified", "sev:minor", "core", "calendar", "confirmed"])  # no size: needs a person
     mechanical = good(id=P + "mec", issue_type="task")  # kind bug, bd type task: lint --fix repairs it
     old = good(id=P + "old", labels=["bug"], created_at="2026-11-01T08:00:00Z")  # before the cut-over date: not this net's
@@ -43,9 +43,9 @@ def test_a_new_failing_bead_raises_one_alert_naming_it_and_its_fix_and_a_mechani
     fixes = bd(c, "update")
     assert any(call[2] == P + "mec" and "--type" in call for call in fixes) and not any(call[2] == P + "old" for call in fixes)
     alarms = recorded(tmp_path)
-    assert set(alarms) >= {"lint:bro"} and "lint:old" not in alarms and "lint:abc" not in alarms
-    text = alarms["lint:bro"]["text"]
-    assert alarms["lint:bro"]["cls"] == "ALERT" and "bead bro" in text and "size" in text and "fix: sm work set bro" in text
+    assert set(alarms) == {beadlint.KEY} and alarms[beadlint.KEY]["cls"] == "WARN"
+    text = alarms[beadlint.KEY]["text"]
+    assert "bro" in text and "old" not in text and "abc" not in text and "sm work lint" in text
 
 
 def test_the_tick_reads_bd_only_when_it_was_touched_and_a_passing_bead_drops_its_alarm(tmp_path):
@@ -56,7 +56,7 @@ def test_the_tick_reads_bd_only_when_it_was_touched_and_a_passing_bead_drops_its
         reads = len(bd(c, "list"))
         assert reads == 1  # one read: nothing to repair
         assert beadlint.record(rt, NOW + 60) is None and len(bd(c, "list")) == reads  # untouched: no read at all
-        assert "lint:bro" in recorded(tmp_path)
+        assert list(recorded(tmp_path)) == [beadlint.KEY]
         c.on(["bd", "list"], ok([good(), good(id=P + "bro")]))  # somebody fixed it
         touch(tmp_path, "bro")
         assert beadlint.record(rt, NOW + 120) == {"alarms": [], "fixed": []}
@@ -71,14 +71,17 @@ def test_an_unreadable_last_touched_mark_lints_on_every_tick(tmp_path):
     assert len(bd(c, "list")) == 2
 
 
-def test_the_alarm_is_built_per_bead_with_the_first_fix_or_lint_as_fallback():
+def test_all_failing_beads_are_one_line_that_wakes_nobody():
     from steuermaschine_heinzel.native.tasks_lib.schema import Finding
 
-    found = [Finding(bead="b", rule="size", message="no size label", fix="sm work set b +size:s"), Finding(bead="b", rule="area", message="no area"),
-             Finding(bead="a", rule="title", message="too short"), Finding(bead="w", rule="severity", message="gap", level="warn")]
-    alarms = beadlint.build(found)
-    assert [a["key"] for a in alarms] == ["lint:a", "lint:b"]
-    assert "fix: sm work lint a" in alarms[0]["text"] and "(area, size)" in alarms[1]["text"] and "fix: sm work set b +size:s" in alarms[1]["text"]
+    def found(beads):
+        return [Finding(bead=b, rule=rule, message="missing") for b in beads for rule in ("size", "area")]
+
+    assert beadlint.build([Finding(bead="w", rule="severity", message="gap", level="warn")]) == []
+    one, many = beadlint.build(found("a")), beadlint.build(found("gfedcba"))
+    assert [(a["key"], a["cls"]) for a in one + many] == [(beadlint.KEY, "WARN")] * 2
+    assert one[0]["text"].startswith("1 bead without") and many[0]["text"].startswith("7 beads without")
+    assert "a, b, c, d, e and 2 more;" in many[0]["text"]
 
 
 def test_lint_and_stats_judge_the_same_beads_pinned_included_and_a_pinned_bead_keeps_its_status(tmp_path):

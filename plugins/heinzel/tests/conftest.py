@@ -77,6 +77,21 @@ def pr_without_a_hold(request, monkeypatch):
         monkeypatch.setattr(direct, "read", lambda repo, number: {"labels": [], "headRefName": "fix/x", "headRefOid": "a" * 40})
 
 
+@pytest.fixture(autouse=True)
+def github_takes_the_author(request, monkeypatch):
+    """GitHub takes the owner's noreply address in every test that is not about that question; those request `real_author`."""
+    from steuermaschine_heinzel.native.queue_lib import merge_author
+
+    merge_author.begin()
+    if "real_author" not in request.fixturenames:
+        monkeypatch.setattr(merge_author, "closed", lambda repo, email: "")
+
+
+@pytest.fixture
+def real_author():
+    """Opt out of the taken address: the test scripts GitHub's answer itself."""
+
+
 @pytest.fixture
 def real_hold():
     """Opt out of the not-held default: the test scripts the PR's labels itself."""
