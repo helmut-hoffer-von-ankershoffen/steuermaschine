@@ -1,20 +1,15 @@
-"""`sm ci watch`, `sm tick` and `sm timing ...`: wait for one run or PR, the deadline watch, and measured timings.
+"""`sm ci watch` and `sm tick`: wait for one run or PR, and the deadline watch.
 
 The logic is in `tick_lib/` (moved): `checks.py` on `hub.py` (the watch of one run or PR), `watch.py` (the deadline
-watch), `timing.py` (gate, hosted and stage timings), `legacy.py` (marker files of the scripted era, read-only).
+watch), `legacy.py` (marker files of the scripted era, read-only).
 This module is the command layer: typed options, the result models, and the binding of the library to this call's providers
 and settings. Everything here reads. A crash report or a change of the tool environment is acknowledged with the
 core's `sm alarm ack tick:crash` / `sm alarm ack tick:venv`; the tick only reads those acknowledgements.
-
-What the former digest and wait tools printed and `go` shows now is not here: see parity/tick.md and
-parity/timing-gate.md for the table of every former output section and where it is.
 """
 
 from __future__ import annotations
 
 import inspect
-import json
-import re
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -25,12 +20,11 @@ from pydantic import BaseModel, Field
 from steuermaschine.engine import Refuse
 from steuermaschine.helpdoc import H
 from steuermaschine.models import Model
-from steuermaschine.native import Group, NativeCommand, native, runtime
+from steuermaschine.native import NativeCommand, native, runtime
 
 from .. import state as statedir  # the plugin's state paths
 from .go_lib import legacy as state_files
-from .lock import LockSettings
-from .tick_lib import checks, hub, legacy, timing, watch
+from .tick_lib import checks, hub, legacy, watch
 
 ACK = "heinzel.tick.ack"  # store kind of the former `--ack-*` options: keys `crash` and `venv`, each {"at": seconds}; read only
 CORE_ACKS = ("alarms", "acks")  # the core's acknowledged list (`sm alarm ack KEY`): {key: seconds}
@@ -40,7 +34,7 @@ ALLOWED_VENV_CHANGES = "heinzel.guards.live_uv"  # store kind of `sm guard uv` (
 
 
 class TickSettings(BaseModel):
-    """Settings of the watch, the deadline watch and the timings, a mixin of the plugin's table."""
+    """Settings of the watch, and the deadline watch, a mixin of the plugin's table."""
 
     tick_poll_seconds: int = Field(30, description="Seconds between two looks at a run or a PR in `ci watch`.")
     tick_watch_timeout_minutes: int = Field(90, description="How long `ci watch` waits when --timeout is not given.")
@@ -49,8 +43,6 @@ class TickSettings(BaseModel):
     tick_venv_slack_seconds: int = Field(60, description="A change of the tool environment this close to its acknowledgement is not reported.")
     tick_research_dir: Path | None = Field(None, description="Directory with the watch's noise rules (watch-ignore.toml), agent-ids.md and the review-*.md "
                                                             "files; none: no noise rules, no reviewed or agent lists.")
-    tick_beads_dir: Path | None = Field(None, description="The tracker's directory, for the creation time of a bead; none: `sm timing stages` refuses.")
-    tick_bead_prefix: str = Field("", description="The prefix of every bead id of the tracker; an id given without it gets it.")
 
 
 def setting(name: str) -> Any:
@@ -162,7 +154,7 @@ def digest_lines() -> list[str] | None:
         lines += command.fn(**defaults).render()
     return lines
 
-DIGEST_MISSING = "anomaly digest: not read here (PR lines: sm go and sm ci triage prs; alarms: sm alarm check)"
+DIGEST_MISSING = "anomaly digest: not read here (PR lines: sm go and sm status; alarms: sm alarm check)"
 
 
 class Tick(Model):
@@ -266,184 +258,3 @@ def tick(raw: bool = typer.Option(False, "--raw", help="The lines before the noi
     return Tick(status="action" if warn or actions else "ok", crashes=crashes, venv_warning=warn or "", actions=actions, notes=notes, unreachable=info,
                 acknowledged=done, not_read=missing, lines=shown)
 
-
-# ----------------------------------------------------------------------------- timing
-TIMING = Group("timing", H(
-    "timing: measured waits of the delivery path, from records: the local gate, hosted runs, bead to publication.",
-    "Use for the velocity review, and before you claim that something is slow or fast.",
-    "nothing (read-only).",
-    "sm timing gate",
-    "sm timing hosted RUN   (what waits now: sm next)"))
-
-
-def bound(lines: list[str], problems: list[str]) -> timing.Wire:
-    rt = runtime()
-
-    def say(text: str) -> None:
-        problems.append(text)
-        rt.say(text)
-
-    history = (rt.settings or {}).get("lock_history") or LockSettings.model_fields["lock_history"].default
-    p = providers()
-    wire = timing.Wire(commands=p.commands, clock=p.clock, out=lines.append, err=say)
-    beads = folder("tick_beads_dir")
-    timing.bind(wire, repository(), str(setting("tick_bead_prefix")), str(beads) if beads else "", Path(str(history)).expanduser())
-    return wire
-
-
-class GateWaits(Model):
-    """The gated local commands of the last hour: how long they waited for the run lock and how long they ran."""
-
-    window_minutes: int = 60
-    runs: int
-    wait_median_seconds: float | None = None
-    wait_p90_seconds: float | None = None
-    wait_total_seconds: float = 0
-    ran_median_seconds: float | None = None
-    ran_p90_seconds: float | None = None
-    ran_total_seconds: float = 0
-    nonzero_exit: int = 0
-
-    def render(self) -> list[str]:
-        def s(value: float | None) -> str:
-            return "-" if value is None else f"{value:g}s"
-
-        return [f"gate {self.window_minutes} min: {self.runs} commands; waited median {s(self.wait_median_seconds)}, p90 {s(self.wait_p90_seconds)}, "
-                f"total {s(self.wait_total_seconds)}; ran median {s(self.ran_median_seconds)}, p90 {s(self.ran_p90_seconds)}, total {s(self.ran_total_seconds)}; "
-                f"{self.nonzero_exit} with a non-zero exit"]
-
-
-@native("timing gate", writes=False, replaces=("hz-wait",), help=H(
-    "The last hour of the local run lock: how long gated commands waited and ran. No GitHub call.",
-    "Use for the hourly velocity review, to tell a local gate wait from command time and from hosted waits.",
-    "nothing (read-only: it reads the gate history file).",
-    "sm timing gate",
-    "sm gate status   (who holds the lock now)"))
-def timing_gate() -> GateWaits:
-    bound([], [])
-    stats = timing.gate_stats()
-    return GateWaits(runs=stats["runs"], wait_median_seconds=stats["wait_med_s"], wait_p90_seconds=stats["wait_p90_s"], wait_total_seconds=stats["wait_total_s"],
-                     ran_median_seconds=stats["ran_med_s"], ran_p90_seconds=stats["ran_p90_s"], ran_total_seconds=stats["ran_total_s"],
-                     nonzero_exit=stats["nonzero_exit"])
-
-
-class HostedJob(Model):
-    id: int
-    head_sha: str
-    name: str
-    status: str
-    conclusion: str | None = None
-    runner_id: int | None = None
-    started_at: str | None = None
-    completed_at: str | None = None
-    timing: str  # measured | running | queued | not_started | unverified_start | missing_or_invalid_start | missing_or_invalid_completion
-    dispatch_to_start_seconds: float | None = None  # only for the first attempt of a manual dispatch
-    job_wall_seconds: float | None = None
-
-
-class HostedRun(Model):
-    id: int
-    head_sha: str
-    attempt: int
-    workflow: str
-    event: str
-    status: str
-    conclusion: str | None = None
-    created_at: str | None = None
-    jobs: list[HostedJob] = []
-
-
-class HostedTiming(Model):
-    """Exact Actions runs with the observed timing of each job of their current attempt."""
-
-    repository: str
-    runs: list[HostedRun]
-    lines: list[str] = Field([], exclude=True)
-
-    def render(self) -> list[str]:
-        return self.lines
-
-
-@native("timing hosted", writes=False, replaces=("hz-wait",), help=H(
-    "Time 1 to 8 exact Actions runs of the core repository: dispatch wait and wall time of every job of the attempt.",
-    "Use when you need the hosted runner wait or a job's duration as a number, for the velocity review or a study.",
-    "nothing (read-only: two GitHub reads per run).",
-    "sm timing hosted 43301234567 43301234999",
-    "sm timing gate   (the local half of the wait)",
-    "Dispatch wait is run creation to job start, and only for the first attempt of a manual dispatch; wall time is job\n"
-    "start to completion. A job without an observed start is named so and gets no number. An incomplete or mismatched\n"
-    "job inventory refuses the whole report (exit 1): no partial timing."))
-def timing_hosted(runs: list[str] = typer.Argument(..., metavar="RUN...", help="1 to 8 distinct run ids of the core repository.")) -> HostedTiming:
-    if not 1 <= len(runs) <= 8 or len(set(runs)) != len(runs) or any(not re.fullmatch(r"[1-9][0-9]{0,19}", value) for value in runs):
-        raise Refuse("hosted requires 1 to 8 distinct positive run IDs", "sm timing hosted --help", code=2)
-    lines: list[str] = []
-    problems: list[str] = []
-    wire = bound(lines, problems)
-    if timing.hosted(list(runs), False) or wire.result is None:
-        raise Refuse("; ".join(problems) or "hosted timing unavailable", "sm timing hosted --help")
-    rows = [HostedRun(**{**run, "jobs": [HostedJob(**{("dispatch_to_start_seconds" if k == "dispatch_to_start_s" else "job_wall_seconds" if k == "job_wall_s" else k): v
-                                                      for k, v in job.items()}) for job in run["jobs"]]}) for run in wire.result["runs"]]
-    return HostedTiming(repository=wire.result["repository"], runs=rows, lines=lines)
-
-
-class Interval(Model):
-    state: str  # measured | pending | unavailable | not_applicable
-    seconds: float | None = None
-    start_at: str | None = None
-    end_at: str | None = None
-    reason: str = ""
-
-
-class StageTiming(Model):
-    """From a bead to its publication: each stage measured from records, or named as pending or unavailable."""
-
-    repository: str
-    bead: str
-    pr: int
-    release_tag: str | None = None
-    tag_commit: str | None = None
-    observed_at: str
-    intervals: dict[str, Interval]
-    bead_time_basis: str
-    incomplete: bool = Field(False, exclude=True)
-    lines: list[str] = Field([], exclude=True)
-
-    @property
-    def exit_code(self) -> int:
-        return int(self.incomplete)
-
-    def render(self) -> list[str]:
-        return self.lines
-
-
-@native("timing stages", writes=False, replaces=("hz-wait",), help=H(
-    "Time one bead: creation (a proxy for the ask) to core PR, PR to merge, merge to GitHub publication.",
-    "Use for the ask-to-published numbers of the velocity review, with the exact release tag that contains the merge.",
-    "nothing (read-only: one tracker read and up to five GitHub reads).",
-    "sm timing stages --bead 8um1 --pr 801 --tag v0.9.40",
-    "sm mini verify   (published is not live: the live proof is separate)",
-    "Publication counts only when --tag names a final release whose tag commit contains the PR's merge commit; otherwise\n"
-    "the stage is `pending` with the time elapsed since the merge and the reason. Exit 1: an interval is unavailable\n"
-    "(a timestamp is missing, or the end precedes the start), or a record could not be read."))
-def timing_stages(bead: str = typer.Option(..., "--bead", metavar="ID", help="The bead id, with or without the tracker's prefix."),
-                  pr: str = typer.Option(..., "--pr", metavar="PR", help="The core PR number."),
-                  tag: str | None = typer.Option(None, "--tag", metavar="vX.Y.Z", help="The exact final release tag.")) -> StageTiming:
-    lines: list[str] = []
-    problems: list[str] = []
-    wire = bound(lines, problems)
-    if folder("tick_beads_dir") is None:
-        raise Refuse("the setting tick_beads_dir (the tracker's directory) is not set", "sm self config")
-    if not timing.bead_id(bead):
-        raise Refuse("stages requires an exact management --bead ID and accepts no positional IDs", "sm timing stages --help", code=2)
-    if not re.fullmatch(r"[1-9][0-9]{0,19}", pr):
-        raise Refuse("stages requires a positive Core --pr number", "sm timing stages --help", code=2)
-    if tag is not None and (not tag.startswith("v") or not timing.VERSION.fullmatch(tag[1:]) or len(tag) > 64):
-        raise Refuse("--tag requires an exact final Core release tag vX.Y.Z", "sm timing stages --help", code=2)
-    code = timing.stages(timing.BEAD_PREFIX + bead.removeprefix(timing.BEAD_PREFIX), int(pr), tag, False)
-    found = wire.result
-    if found is None:
-        reason = next((json.loads(text).get("reason") for text in reversed(problems) if text.startswith("{")), "") or "stage timing unavailable"
-        raise Refuse(str(reason), "sm timing stages --help")
-    return StageTiming(repository=found["repository"], bead=found["bead"], pr=found["pr"], release_tag=found["release_tag"], tag_commit=found["tag_commit"],
-                       observed_at=found["observed_at"], intervals={key: Interval(**row) for key, row in found["intervals"].items()},
-                       bead_time_basis=found["bead_time_basis"], incomplete=bool(code), lines=lines)
