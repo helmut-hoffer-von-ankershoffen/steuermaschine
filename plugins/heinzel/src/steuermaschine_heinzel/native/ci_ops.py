@@ -3,8 +3,7 @@
 The logic is in `ci_ops_lib/` (moved from the former tools, one module each). This module is the command layer: typed options,
 the result models, and the binding of the library to the providers and settings of one call.
 
-Other areas call the plain functions here inside their own command: `defer(...)`, `rerun(...)`, `deferred_ids()`,
-`deferred_runs()`.
+Other areas call the plain functions here inside their own command: `defer(...)`, `rerun(...)`, `deferred_runs()`.
 """
 
 from __future__ import annotations

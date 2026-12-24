@@ -6,8 +6,7 @@ tick (`sm daemon loadguard`), the agent load governor (`sm mini governor`, `sm d
 The logic is `guards_lib/` (moved, decisions unchanged). This module is the command layer: typed options, result models, and the
 binding of the library to the providers (processes, clock, store) and the settings of the call.
 
-Exported for the read slice (no command here): `loadguard_paused` and `governor_digest` below, and
-`guards_lib.legacy` (the former files, read-only).
+Exported for the read slice (no command here): `loadguard_paused` below, and `guards_lib.legacy` (the former files, read-only).
 """
 
 from __future__ import annotations

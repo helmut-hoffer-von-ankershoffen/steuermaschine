@@ -383,7 +383,7 @@ def test_cmd_rerun_on_main_starts_without_force_for_runner_lost_and_refuses_othe
     monkeypatch.setattr(f, "run_state", lambda rid, *_: main_run())
     monkeypatch.setattr(f, "jobs_of", lambda rid, *_: [{**j, "labels": j["labels"]} for j in jobs()])
     monkeypatch.setattr(f, "rerun_workflow_refusal", lambda run, targets: None)
-    monkeypatch.setattr(f, "start_rerun", lambda run, targets, one, wait: started.append([t["name"] for t in targets]) or 2)
+    monkeypatch.setattr(f, "start_rerun", lambda run, targets, one, wait, *_: started.append([t["name"] for t in targets]) or 2)
     monkeypatch.setattr(f, "note", lambda text: None)
     args = SimpleNamespace(target=str(RUN), job=None, workflow="CI", repeat=1, wait=False, json=False, force=False,
                            merge_tier=lambda: False)
@@ -401,7 +401,7 @@ def test_cmd_rerun_never_takes_a_release_run_without_force_for_a_lost_runner(mon
     monkeypatch.setattr(f, "run_state", lambda rid, *_: release)
     monkeypatch.setattr(f, "jobs_of", lambda rid, *_: jobs())
     monkeypatch.setattr(f, "rerun_workflow_refusal", lambda run, targets: None)
-    monkeypatch.setattr(f, "start_rerun", lambda run, targets, one, wait: started.append(targets) or 2)
+    monkeypatch.setattr(f, "start_rerun", lambda run, targets, one, wait, *_: started.append(targets) or 2)
     monkeypatch.setattr(f, "note", lambda text: None)
     args = SimpleNamespace(target=str(RUN), job=None, workflow="CI", repeat=1, wait=False, json=False, force=False,
                            merge_tier=lambda: True)
