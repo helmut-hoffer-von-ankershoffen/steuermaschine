@@ -31,7 +31,6 @@ from . import driver, measure, performance
 from .check_lib import suite
 from .flakes_lib import first_try, ledger
 from .flakes_lib.reads import Reads
-from .flow_lib import machines as flow_machines
 from .go import world
 from .go_lib import legacy, probes
 from .measure_lib.model import ReleaseMeasurements
@@ -225,6 +224,8 @@ def collect_runners(w: probes.World, hosts: list[str] | None = None, md: bool = 
                           golden_config=Path(str(records)).expanduser() / GOLDEN_CONFIG if records else None)
     view.markdown, view.jobs = md, jobs
     if not hosts:
+        from .flow_lib import machines as flow_machines  # here: the guard of every agent's command loads this file
+
         flow_machines.keep(view, w.now())  # for `sm flow`, which asks nobody
     return view
 

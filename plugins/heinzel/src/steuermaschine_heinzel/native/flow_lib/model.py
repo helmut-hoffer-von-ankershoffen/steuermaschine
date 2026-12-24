@@ -115,3 +115,16 @@ class Flow(Model):
         from .text import page
 
         return page(self)
+
+
+class Filled(Model):
+    """What `--backfill` added to the record."""
+
+    added: int
+    steps: dict[str, int] = {}
+    days: int
+
+    def render(self) -> list[str]:
+        if not self.added:
+            return [f"The record already has every step of the last {self.days} days."]
+        return [f"{self.added} steps of the last {self.days} days added: " + ", ".join(f"{count} {step}" for step, count in self.steps.items())]

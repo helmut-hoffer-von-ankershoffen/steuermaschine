@@ -22,19 +22,6 @@ from .flow_lib import record
 DAYS = 14  # how far back --backfill goes
 
 
-class Filled(Model):
-    """What `--backfill` added to the record."""
-
-    added: int
-    steps: dict[str, int] = {}
-    days: int
-
-    def render(self) -> list[str]:
-        if not self.added:
-            return [f"The record already has every step of the last {self.days} days."]
-        return [f"{self.added} steps of the last {self.days} days added: " + ", ".join(f"{count} {step}" for step, count in self.steps.items())]
-
-
 @native("flow", writes=False, help=H(
     "Where every change stands: asked, building, review, checks, merge queue, main, release candidate, released.",
     "Use when you want to see what is held up and why, who works on what, what a release candidate holds and which station is the slowest.",
@@ -46,12 +33,12 @@ class Filled(Model):
 def flow(hours: float = typer.Option(24, "--hours", min=1, max=336, metavar="HOURS", help="The window for times, counts and finished changes."),
          backfill: bool = typer.Option(False, "--backfill", help=f"Fill the record from the queue, git and the releases of the last {DAYS} days, and print what was added.")
          ) -> Model:
-    from .flow_lib import catch_up, facts, picture  # here, not above: every sm command, the guard of each agent too, loads this file
+    from .flow_lib import catch_up, facts, model, picture  # here, not above: every sm command, the guard of each agent too, loads this file
 
     rt: Any = runtime()
     if backfill:
         new = catch_up.fill(rt, DAYS)
-        return Filled(added=len(new), steps={step: count for step in record.STEPS if (count := sum(row["step"] == step for row in new))}, days=DAYS)
+        return model.Filled(added=len(new), steps={step: count for step in record.STEPS if (count := sum(row["step"] == step for row in new))}, days=DAYS)
     try:
         root = str(tracker_dir(rt.settings))
     except Refuse:  # no tracker is named in the settings: the pull requests are shown all the same
