@@ -7,6 +7,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from moved_support import through_sm
 
 from steuermaschine import fetching
 
@@ -170,21 +171,50 @@ def test_an_rc_stop_keeps_the_freeze_once_a_branch_pr_or_tag_is_pushed(tool, hom
     assert any(line.startswith("note: merge freeze kept: release/v0.9.17rc1") for line in said)
 
 
-@pytest.mark.parametrize("silent", ["once", "still"])
-def test_an_rc_that_github_did_not_answer_ends_with_75_only_when_main_is_open(tool, home, repos, monkeypatch, silent):
-    """75 is "the same command later": the next run of the timer would wait for a freeze that stays, and nobody would hear of it."""
-    rel = tool(RELEASE)
+def silent_after_the_freeze(rel, monkeypatch, version):
+    """release_core up to the release PR, where GitHub does not answer any more."""
     monkeypatch.setattr(rel, "has_tag", lambda repo, tag: False)
     monkeypatch.setattr(rel, "release_pr", lambda tag: None)
     monkeypatch.setattr(rel.hzlib, "gh", lambda *a, **k: (0, "[]"))
+    monkeypatch.setattr(rel.wire, "run", subprocess.run)
 
     def stop(*_):
-        if silent == "still":
-            git(repos[2], "remote", "set-url", "origin", str(repos[1]) + "-gone")
+        order.append(frozen())
         raise rel.NoAnswer("GitHub did not answer")
 
-    frozen = driven(rel, monkeypatch, "0.9.17rc1", [], stop)
-    assert (rel.main(["0.9.17rc1", "--intro", "Intro"]), frozen()) == ((1, True) if silent == "still" else (75, False))
+    order = []
+    frozen = driven(rel, monkeypatch, version, order, stop)
+    monkeypatch.setattr(rel, "disarm_core_auto_merge", lambda: None)
+    monkeypatch.setattr(rel, "main_candidate_gate", lambda version: True)
+    return order
+
+
+@pytest.mark.parametrize(("version", "flags", "before"), [
+    ("0.9.17", [], ""), ("0.9.17", ["--candidate-gate"], ""), ("0.9.17rc1", ["--candidate-gate"], ""),
+    ("0.9.17rc1", [], "its own hold"), ("0.9.17rc1", [], "the hold of another"), ("0.9.17rc1", [], "GitHub stays silent")])
+def test_a_release_without_an_answer_is_told_when_it_leaves_main_frozen(tool, home, repos, monkeypatch, version, flags, before):
+    """Review B1: 75 is "the same command later". It writes no gap note and raises no ALERT, so nobody would hear of the frozen main."""
+    rel = tool(RELEASE)
+    order = silent_after_the_freeze(rel, monkeypatch, version)
+    if before == "its own hold":
+        rel.remember(version=version)
+        rel.acquire_snapshot_freeze(version)
+    elif before == "the hold of another":
+        rel.paths()[0].parent.mkdir(parents=True, exist_ok=True)
+        rel.paths()[0].touch()
+    elif before:
+        monkeypatch.setattr(rel.wire, "run", lambda argv, **_: subprocess.CompletedProcess(argv, 128, "", "fatal: the remote end hung up"))
+        monkeypatch.setattr(fetching, "PAUSE", 0)
+    code, notes = through_sm(rel, monkeypatch, home, version, "--intro", "Intro", *flags)
+    assert (code, order, rel.hzlib.merge_frozen()) == (1, [True], True)
+    assert notes == [f"sm gap: `sm release drive {version}` exited 1: GitHub did not answer. Run the same command again to continue; freeze state is preserved."]
+
+
+def test_a_candidate_without_an_answer_ends_with_75_when_main_is_open_again(tool, home, repos, monkeypatch):
+    rel = tool(RELEASE)
+    order = silent_after_the_freeze(rel, monkeypatch, "0.9.17rc1")
+    assert through_sm(rel, monkeypatch, home, "0.9.17rc1", "--intro", "Intro") == (75, [])
+    assert order == [True] and not rel.hzlib.merge_frozen()
 
 
 def test_a_cut_ends_when_main_cannot_be_fetched(tool, home, repos, monkeypatch):

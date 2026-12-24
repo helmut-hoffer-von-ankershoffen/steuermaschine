@@ -3678,11 +3678,11 @@ def prepare_release(version: str) -> int:
     return 0
 
 
-def lift_unpushed_rc_freeze(tag: str, lift: Callable[[], bool]) -> bool:
+def lift_unpushed_rc_freeze(tag: str, lift: Callable[[], bool]) -> None:
     """A release candidate that stops after taking its freeze lifts it again, unless a release branch, PR or tag of
     `tag` is on GitHub (or that cannot be ruled out): then the freeze stays, as the candidate's base must not move.
     `lift` removes only what this run took (its own sentinel or its owned hold) and returns whether it removed a hold;
-    another hold stays, and the note then says so. Returns whether main is open again."""
+    another hold stays, and the note then says so."""
     branch = git_run(wire.release_dir(), "ls-remote", "--heads", "origin", f"refs/heads/release/{tag}")
     try:
         # A PR list gh cannot read rules nothing out: strict call, not release_pr's lenient `default=[]` read.
@@ -3694,18 +3694,17 @@ def lift_unpushed_rc_freeze(tag: str, lift: Callable[[], bool]) -> bool:
     if pushed:
         hzlib.say(f"note: merge freeze kept: release/{tag}, its PR or its tag is on GitHub (or cannot be ruled out), "
                   "so the candidate's base must not move; resume or drop the candidate")
-        return False
+        return
     try:
         lifted = lift()
     except Stop as error:
         hzlib.say(f"note: the release candidate stopped before anything was pushed, but its freeze could not be lifted: {error}")
-        return False
+        return
     if not lifted:
         hzlib.say(f"note: merge freeze was not taken by this run and stays ({tag} stopped before any release branch or "
                   "tag was pushed): another hold owns it")
-        return False
+        return
     hzlib.say(f"note: merge freeze lifted: {tag} stopped before any release branch or tag was pushed; main is open again")
-    return True
 
 
 def freeze_to_release_pr(version: str, tag: str, bump: str, intro: str, timeout: float, owned_hold: bool, freeze: Path,
@@ -3851,9 +3850,9 @@ def release_core(
     try:
         freeze_to_release_pr(version, tag, bump, intro, timeout, owned_hold, freeze, reviewed_queue, candidate_gate,
                              rc_lift)
-    except Stop as stop:
-        if rc_lift and not lift_unpushed_rc_freeze(tag, rc_lift[0]):
-            stop.code = 1  # never "later" while main is frozen: the timer's next run would wait for this freeze, and nobody would hear of it
+    except Stop:
+        if rc_lift:
+            lift_unpushed_rc_freeze(tag, rc_lift[0])
         raise
     announce, check_previous = previous_gate(version)
     step("previous release accepted", lambda: has_tag(CORE, tag) or previous_ok(version), announce,
@@ -4939,5 +4938,6 @@ def main(argv: list[str], *, before_actions: Callable[[], None] | None = None) -
                   "no other hold or receipt was touched.", file=sys.stderr)
         else:
             print(f"STOPPED: {stop}. Run the same command again to continue; freeze state is preserved.", file=sys.stderr)
-        return stop.code
+        # Never "later" while main is frozen: 75 writes no gap note and no ALERT, and the next run of the timer would wait for that freeze.
+        return 1 if hzlib.merge_frozen() else stop.code
 
