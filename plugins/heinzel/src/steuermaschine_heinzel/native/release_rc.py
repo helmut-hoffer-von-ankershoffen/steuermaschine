@@ -64,7 +64,7 @@ def dispatch(gh: Gh, repo: str, args: list[str], plan: rc.RcPlan, at: float, tag
         raise Refuse("cannot save the build request, check its state before retrying", check) from error
 
 
-@native("release rc", writes=True, help=H(
+@native("release build", writes=True, help=H(
     "Request one build of Core on its PR-tested base: the plan, Core's readiness, then the dispatch.",
     "Use when a merged change should reach the hosts on the Dev channel, PyPI and TestFlight as a build now (G1: request to published <= 30 min).",
     "only when Core's cut job and the owner's settings are in place: dispatches Core's cut workflow on main and records the "

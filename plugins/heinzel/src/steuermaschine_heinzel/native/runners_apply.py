@@ -28,14 +28,14 @@ class RunnersApplySettings(BaseModel):
     runners_keepalive_scripts: list[str] = Field(["air-broker.sh"], description="`sm self runners apply`: runner scripts that a long-running agent "
                                                  "other than the supervisor runs; a change of one is named as not restarted by the verb.")
 
-RUNNERS = Group("runners", H(
+RUNNERS = Group("self runners", H(
     "runners: the VM runner hosts' own scripts and settings, rolled from the reviewed management repository.",
     "Use when a reviewed change of the runner scripts or of a host's values (VM size, memory gate) must reach the hosts.",
-    "nothing by itself; `runners apply --apply` installs and restarts the runner supervisor.",
+    "nothing by itself; `self runners apply --apply` installs and restarts the runner supervisor.",
     "sm self runners apply", "sm self runners apply --apply"))
 
 
-@native("runners apply", writes=True, writes_if="apply", replaces=("distribute.sh",), help=H(
+@native("self runners apply", writes=True, writes_if="apply", replaces=("distribute.sh",), help=H(
     "Roll the reviewed runner scripts (management origin/main) to each VM host: a dry-run diff, or --apply.",
     "Use when a reviewed change of the runner scripts or config.sh (VM size, memory gate, labels) must reach the hosts.",
     "nothing without --apply (it reads each host over ssh). --apply, per host, one at a time: stages the files in "

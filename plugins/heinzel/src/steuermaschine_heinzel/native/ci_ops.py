@@ -47,7 +47,7 @@ class CiOpsSettings(BaseModel):
                                                                      "none: `sm review sonar` needs --config.")
     ci_ops_beads_dir: Path | None = Field(None, description="The directory the `bd` CLI runs in when a bead gets a note; none: `sm ci quarantine flag` needs a tracker provider.")
     ci_ops_bead_prefix: str = Field("", description="Prefix that turns the short bead id of a quarantine entry into the full id; an id that carries it already is kept.")
-    ci_ops_rejudge_after_close: bool = Field(True, description="`ci sonar-close --pull-request N --apply` ends with `ci merge-gate rejudge N` once something was closed.")
+    ci_ops_rejudge_after_close: bool = Field(True, description="`review sonar N --apply` ends with `ci merge-gate rejudge N` once something was closed.")
     ci_ops_keep_file: Path | None = Field(None, description="PRs whose CI `sm ci defer` always leaves alone (fix PRs), one number per line, `#` starts a comment; "
                                                            "none: only --keep of the call.")
 
@@ -605,22 +605,7 @@ def rejudge_after(rt: NativeRuntime, pr: int, project: str) -> tuple[list[str], 
         return [f"re-judge: FAILED: {type(error).__name__}: {error}", f"re-judge: NEXT sm ci merge-gate rejudge {pr}"], True
 
 
-@native("ci sonar-close", writes=True, replaces=("hz-sonar-close",), help=H(
-    "Close reviewed Sonar findings with their written reason: main's file/rule rows, or exact reviewed issues of one PR.",
-    "Use after a finding was reviewed as a false positive or accepted and its row is in the reviewed manifest.",
-    "nothing without --apply (a preview); with --apply it comments the reason on each planned issue and transitions it in Sonar.",
-    "sm review sonar --pull-request 485 --issue AZexample1",
-    "sm review sonar --pull-request 485 --issue AZexample1 --apply   (after reading the preview)",
-    "Only bugs and vulnerabilities; a code smell needs a new head. The manifest (setting ci_ops_sonar_closures_file, or --config)\n"
-    "names the project and one [[closure]] row per finding: file, rule, reason, and for a PR issue also pull_request, issue,\n"
-    "the full rule (python:S5332) and transition (falsepositive or accept). The whole plan is checked before the first write:\n"
-    "every requested key must be open, in that PR, in that project, file and rule. Any mismatch refuses (exit 1) with no write.\n"
-    "The `sonar` CLI must be signed in; no token passes through this command. After a live closure on a PR it runs\n"
-    "`sm ci merge-gate rejudge PR` for the configured Sonar project only (setting ci_ops_rejudge_after_close)."))
-def ci_sonar_close(config: Path | None = typer.Option(None, "--config", metavar="FILE", help="Another reviewed manifest (default: setting ci_ops_sonar_closures_file)."),
-                   apply: bool = typer.Option(False, "--apply", help="Change Sonar. Without it the command only shows what it would close."),
-                   pull_request: int | None = typer.Option(None, "--pull-request", metavar="NUMBER", help="Close exact reviewed issues of this pull request."),
-                   issue: list[str] | None = typer.Option(None, "--issue", metavar="KEY[,KEY...]", help="An exact issue key; needs --pull-request.")) -> SonarClose:
+def close_reviewed(config: Path | None, apply: bool, pull_request: int | None, issue: list[str] | None) -> SonarClose:
     rt = runtime()
     lines: list[str] = []
     wire = sonar_close.Wire(commands=providers_of(rt).commands, out=lines.append)
@@ -658,4 +643,4 @@ def review_sonar(pr: int | None = typer.Argument(None, metavar="[PR]", help="The
                  issue: list[str] | None = typer.Option(None, "--issue", metavar="KEY[,KEY...]", help="An exact issue key; needs a PR."),
                  apply: bool = typer.Option(False, "--apply", help="Change Sonar. Without it the command only shows what it would close."),
                  config: Path | None = typer.Option(None, "--config", metavar="FILE", help="Another reviewed manifest (default: setting ci_ops_sonar_closures_file).")) -> SonarClose:
-    return ci_sonar_close(config=config, apply=apply, pull_request=pr if pr is not None else pull_request, issue=issue)
+    return close_reviewed(config, apply, pr if pr is not None else pull_request, issue)

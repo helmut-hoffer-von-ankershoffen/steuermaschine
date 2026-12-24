@@ -394,7 +394,7 @@ def core_write(rt: Runtime, path: str) -> Iterator[None]:
 def _review(rt: Runtime, app: typer.Typer, hidden: bool = False) -> None:
     review = group(app, "review", "review: independent reviews of exact digests.", "Use when a run stopped at a review.",
                    ("verdict writes one receipt on this machine; paid on/off --live sets a CI repository variable; "
-                    "list and paid status are read-only."), f"{PROG} review list", "the run's command with --approved SHA256", hidden)
+                    "next and paid status are read-only."), f"{PROG} review next", "the run's command with --approved SHA256", hidden)
 
     @review.command("verdict", context_settings=CTX, short_help="Record your verdict on one digest. For the reviewer, never the author.", help=H(
         "Record your verdict on one digest. For the reviewer, never the author.",
@@ -490,11 +490,11 @@ def _review(rt: Runtime, app: typer.Typer, hidden: bool = False) -> None:
                              f"record the fresh verdict: {PROG} review verdict {digest} --approve|--reject --reviewer {reviewer}" + (f" --head {head}" if head else "")],
              models.Superseded)
 
-    @review.command("list", context_settings=CTX, short_help="Runs stopped at a review, and the verdict recorded for each digest.", help=H(
+    @review.command("next", context_settings=CTX, short_help="Runs stopped at a review, and the verdict recorded for each digest.", help=H(
         "Runs stopped at a review, and the verdict recorded for each digest.",
         "Use when you wait for a reviewer, or to find the brief again.",
-        "nothing (read-only).", f"{PROG} review list --json", "the run's command with --approved SHA256 once a verdict is there"))
-    def list_(as_json: bool = JSON) -> None:
+        "nothing (read-only).", f"{PROG} review next --json", "the run's command with --approved SHA256 once a verdict is there"))
+    def next_(as_json: bool = JSON) -> None:
         store = rt.providers.store
         rows = []
         for s in go_mod.run_states(store):

@@ -90,11 +90,13 @@ def test_the_cold_help_table_names_visible_commands(tmp_path):
         assert " ".join(line).startswith(case["expect"]), case
 
 
-def test_the_resolver_answers_an_old_name(tmp_path):
-    out = invoke(app_runtime(tmp_path), ["sonar-close"])
-    assert out.exit_code == 2 and "Did you mean: sm review sonar [PR]" in out.stderr
-    out = invoke(app_runtime(tmp_path), ["ci", "sonar-close", "--pull-request", "1"])
-    assert out.exit_code == 2 and "Renamed: sm review sonar (was: sm ci sonar-close)" in out.stderr and out.stdout == ""
+@pytest.mark.parametrize(("old", "says"), [
+    (["ci", "sonar-close", "--pull-request", "1"], "'sonar-close'. Did you mean: sm review sonar [PR]"), (["ci", "main"], "'main'. Did you mean: sm why main"),
+    (["review", "list"], "'list'. Did you mean: sm review next"), (["release", "rc", "--dry-run"], "'rc'. Did you mean: sm release build [COMMIT]"),
+    (["runners", "apply"], "'runners'. Did you mean: sm self runners")])
+def test_the_resolver_answers_an_old_name(tmp_path, old, says):
+    out = invoke(app_runtime(tmp_path), old)
+    assert out.exit_code == 2 and f"No such command {says}" in out.stderr and out.stdout == ""
 
 
 def test_why_picks_the_subject_kind():

@@ -774,7 +774,7 @@ def drive_argv(version: str, text: str, path: str = "main") -> list[str]:
     writes its pid to the pid file and at the end the exit code to the exit file. No intro: the drive drafts its own."""
     if not cuttable(version, path):
         raise ValueError(f"the build timer never cuts a release: {version} on the path {path}")
-    command = ["rc"] if path == "branch" else ["drive", version, *(["--intro", text] if text else [])]
+    command = ["build"] if path == "branch" else ["drive", version, *(["--intro", text] if text else [])]
     argv = [sys.executable, "-m", "steuermaschine.app", "release", *command]
     return ["/bin/sh", "-c", 'p=$0; e=$1; shift; echo $$ > "$p"; "$@"; echo $? > "$e"', str(statedir.path(DRIVE_PID)),
             str(statedir.path(DRIVE_EXIT)), *argv]

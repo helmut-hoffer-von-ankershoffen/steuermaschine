@@ -45,10 +45,6 @@ SURFACE = Surface(
         "Use when a run stopped at a review.",
         "verdict writes one receipt on this machine; paid on/off --live sets a CI repository variable; next and paid status are read-only.",
         "sm review next", "the run's command with --approved SHA256")),
-        ("review next", H(
-        "Runs stopped at a review, and the review recorded for each digest.",
-        "Use when you wait for a reviewer, or to find the brief again.",
-        "nothing (read-only).", "sm review next --format json", "the run's command with --approved SHA256 once a review is recorded")),
         ("release", H(
         "release: one version from main to Stable; bare: where the recent releases stand.",
         "Use when a release is due, running or stopped: `sm release drive VERSION` cuts it, and goes on where it stopped.",
@@ -68,9 +64,6 @@ MINI = Group("mini", H(
     "sm mini verify", "sm mini update --minimum VERSION   (only when verify says it is behind)"))
 
 NEXT = Verb("next", "go")  # the dashboard that bare `sm` used to print
-RELEASE_BUILD = Verb("release build", "release rc")  # every version cut from main is a build
-REVIEW_NEXT = Verb("review next", "review list")
-RUNNERS_APPLY = Verb("self runners apply", "runners apply")
 
 RELEASE = Default("release", "run", empty="train status", metavar="[VERSION] | plugin NAME")  # `sm release 0.9.55 --dry-run` runs Core's CI release chain; bare: where the releases stand
 
@@ -81,11 +74,11 @@ RELEASE = Default("release", "run", empty="train status", metavar="[VERSION] | p
 # the resolver name the new verb; `sm self stats --calls` shows when nothing calls it any more (S9 deletes it then).
 # A name that is gone stays here too: whoever types it reads which command does it today.
 RENAMES = [
-    Renamed("review list", "review next"),
-    Renamed("release rc", "release build", runs=True),  # answers for one version, then it goes
-    Renamed("ci sonar-close", "review sonar"),
-    Renamed("ci main", "why main"),
     Renamed("beads", "work", stub=False), Renamed("work tasks", "work", stub=False),
+    Renamed("review list", "review next", stub=False), Renamed("release rc", "release build", stub=False),
+    Renamed("ci sonar-close", "review sonar", stub=False), Renamed("ci main", "why main", stub=False),
+    Renamed("runners apply", "self runners apply", stub=False),
+    Renamed("ci why", "why", stub=False), Renamed("pr why", "why", stub=False), Renamed("queue why", "why", stub=False),
     Renamed("ci why", "why", stub=False), Renamed("pr why", "why", stub=False), Renamed("queue why", "why", stub=False),
     Renamed("head merge-ready", "why", stub=False), Renamed("head sonar", "why", stub=False), Renamed("pr sonar", "why", stub=False),
     Renamed("release status", "why", stub=False),

@@ -1,4 +1,4 @@
-"""ci merge-gate, ci main: the read side of main's merge gate and of main's CI evidence. Read-only.
+"""ci merge-gate, why main: the read side of main's merge gate and of main's CI evidence. Read-only.
 
 Both read through the merge queue's moved modules (queue_lib, frozen: imported, never edited): the audit of
 queue_lib/merge_gate.py (never its flip or harden: those change a ruleset), and the queue's own verdict on main
@@ -144,16 +144,8 @@ def _plain(value: dict[str, Any]) -> dict[str, Any]:
     return dict(json.loads(json.dumps(value, default=str)))
 
 
-@native("ci main", writes=False, replaces=("hz-main-evidence",), help=H(
-    "Main's CI evidence in one command: the newest run per commit, failing jobs, and the merge queue's verdict on main.",
-    "Use when the queue or go says main is unknown or red, before any rerun or fix-forward decision.",
-    "nothing (read-only: GitHub reads; the pin the queue's tick would record is shown, not written).",
-    "sm why main",
-    "sm ci why RUN for a red run; sm queue why when main is green and nothing merges.",
-    "One line per commit: run, status/conclusion, created, title and FAILED jobs. `note:` lines say what makes main\n"
-    "unknown (a cancelled run with no newer green or pending run, a malformed row, an unproven batch) or what is ignored\n"
-    "and why. The last line is the verdict the merge queue acts on: green, red or unknown."))
 def ci_main() -> CiMain:
+    """`sm why main`: one line per commit, its run and failing jobs, then what makes main unknown and the merge queue's verdict."""
     found = main_evidence_of(queue_commands._queue())
     now = runtime().providers.clock.now()
     return found.model_copy(update={"flaky": ledger.top(statedir.path(ledger.FILE), now)})
