@@ -645,9 +645,9 @@ def epoch(text: Any) -> float | None:
         return None
 
 
-def _verdict(gh: Any, repo: str, tag: str) -> bool | None:
+def _verdict(gh: Any, repo: str, tag: str, timeout: float | None = None) -> bool | None:
     """A rejected release carries the same asset name as an accepted one."""
-    done = gh.run(["release", "download", tag, "-R", repo, "-p", "acceptance.json", "-O", "-"], retry=False)
+    done = gh.run(["release", "download", tag, "-R", repo, "-p", "acceptance.json", "-O", "-"], timeout=timeout, retry=False)
     if done.rc:
         return None
     try:

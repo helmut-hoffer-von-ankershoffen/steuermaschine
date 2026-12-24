@@ -1,7 +1,8 @@
 """`sm flow`: where every change stands, from the first word about it to the release, and where the time goes.
 
 It reads files of this machine only (`flow_lib/facts.py`): the flow record, the copy of the tracker, the queue's state, what the last
-`sm status --runners` read. The steps are written where they happen (`flow_lib/record.py`); docs/flow.md has the format."""
+`sm status --runners` read. Only --backfill asks GitHub, for the verdicts of release candidates. The steps are written where
+they happen (`flow_lib/record.py`); docs/flow.md has the format."""
 
 from __future__ import annotations
 
@@ -28,10 +29,10 @@ DAYS = 14  # how far back --backfill goes
     "nothing (read-only); --backfill adds the lines the flow record in the state directory lacks, none twice, and no other command acts on them.",
     "sm flow",
     "sm why PR",
-    "It reads only this machine and waits for nothing, neither GitHub nor the tracker. What it cannot know is named under\n"
+    "It reads only this machine and waits for nothing, neither GitHub nor the tracker (--backfill alone asks GitHub for verdicts). What it cannot know is named under\n"
     "`Not known` and is empty in the JSON, never a guess. `--format json` is a stable contract: docs/flow.md."))
 def flow(hours: float = typer.Option(24, "--hours", min=1, max=336, metavar="HOURS", help="The window for times, counts and finished changes."),
-         backfill: bool = typer.Option(False, "--backfill", help=f"Fill the record from the queue, git and the releases of the last {DAYS} days, and print what was added.")
+         backfill: bool = typer.Option(False, "--backfill", help=f"Fill the record from the queue, git, the releases and the candidates' verdicts on GitHub of the last {DAYS} days, and print what was added.")
          ) -> Flow | Filled:
     from .flow_lib import catch_up, facts, picture  # here, not above: every sm command, the guard of each agent too, loads this file
 

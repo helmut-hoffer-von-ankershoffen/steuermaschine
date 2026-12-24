@@ -2,7 +2,8 @@
 answers sm keeps of GitHub (releases, acceptance, when a pull request was opened), the queue's journals and the release receipts.
 
 The queue's loop runs it after a tick for the last two days, so a step nobody noted is filled in; `sm flow --backfill` runs
-it for 14. It adds only lines the record has not, so it can be repeated. Nothing is asked of GitHub or the tracker.
+it for 14. It adds only lines the record has not, so it can be repeated. The tracker is not asked, and GitHub only for one
+thing: the acceptance.json of a published release candidate with no verdict yet (`Sources.judged`).
 
 A look of the loop takes at most SECONDS and ends at once when the queue has work. What it found by then is written, git is
 not asked again about what the record has, and the next look begins with the repository this one stopped at."""
@@ -17,13 +18,19 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from steuermaschine.github import Gh
+
 from ... import state as statedir
+from ..queue_lib import hzlib
 from . import holds, names, places, record, seen
 
 DAY = 86400.0
 TICK_DAYS = 2
 EVERY = 120.0  # seconds between two looks of the queue's loop
 SECONDS = 10.0  # for one look of it, all calls of git together
+ASKED_A_TICK, ASKED_A_BACKFILL = 2, 100  # candidates whose verdict one look asks GitHub for, the newest first
+ASK_YOUNG = DAY  # a look of the loop asks only about a candidate published less than this ago
+ASK_SECONDS, BACKFILL_SECONDS = 10.0, 90.0  # for one answer, and for all answers of a backfill
 SAME = 900.0  # two notes of one step of one change this close together are the same step
 ONCE = {"asked", "main", *record.VERSION_STEPS}  # a change does these once, whatever the time says
 Line = dict[str, Any]
@@ -195,7 +202,8 @@ class Sources:
                 yield record.line_of("cut", facts.get("cut") or tag.at, {**own, "sha": tag.sha, "tagged": tag.at, **holding})
             for step in ("published", *record.VERDICTS):
                 if at := facts.get(step):
-                    yield record.line_of(step, at, {**own, "verdict": step in record.VERDICTS or None})
+                    mark = "failed_cut" if step == "rejected" and facts.get("failed_cut") else "verdict" if step in record.VERDICTS else ""
+                    yield record.line_of(step, at, {**own, mark: True} if mark else own)
 
     def released(self, name: str) -> dict[str, float]:
         """{tag: when it was released} of the repository NAME, from the releases sm read last."""
@@ -207,7 +215,8 @@ class Sources:
 
     def candidate(self, tag: holds.Tag) -> dict[str, float]:
         """When a release candidate was asked for, published, accepted or rejected, as far as sm noted it. Accepted or rejected is
-        only the verdict of its release tail, never TestFlight's taking of the upload or a cut that failed."""
+        the verdict of its release tail, never TestFlight's taking of the upload; rejected is also a cut that failed and never
+        became a release (`failed_cut`)."""
         sample = read(self.state / "status-metrics-samples.json").get("g1", {}).get(tag.name) or {}
         kept = read(self.state / "state" / "release.rc" / "requests.json")
         kept = kept.get("value", kept)
@@ -215,10 +224,36 @@ class Sources:
         receipt = read(self.state / "release" / f"{tag.name}.json")
         cut = next((at for text in (asked.get("at"), sample.get("start"), (receipt.get("release_pr_opened") or {}).get("at")) if (at := epoch(text)) and at <= tag.at + SAME), None)
         found = {"cut": cut, "published": self.released("core").get(tag.name) or epoch(sample.get("published"))}
+        last = next((r for r in reversed(_rows(kept.get("requests"))) if r.get("version") == tag.version), {})  # a later try may have worked
+        if last.get("state") == "failed" and not found["published"]:
+            found["rejected"] = found["failed_cut"] = last.get("ended")
         verdict = read(record.verdict_file(tag.name))
         if isinstance(verdict.get("accepted"), bool):
             found["accepted" if verdict["accepted"] else "rejected"] = epoch(verdict.get("at"))
         return {step: float(at) for step, at in found.items() if at}
+
+
+    # -- verdicts
+    def judged(self, lines: list[Line], since: float, most: int, left: Callable[[], float]) -> Iterator[Line]:
+        """The verdict of each release candidate of the core published since SINCE that has none in LINES: at most MOST,
+        the newest first, while there are seconds LEFT. One that GitHub does not give is asked again by a later look."""
+        from ..release_lib import rc  # here: it notes what it reads through this package
+        from . import changes  # it reads `epoch` here
+
+        waiting = [v for v in changes.versions(lines) if v.candidate and v.repo == "core" and not v.plugin
+                   and v.steps.get("published", 0) >= since and "accepted" not in v.steps and not v.rejected]
+        gh = Gh(self.commands, repo=hzlib.CORE)
+        for version in sorted(waiting, key=lambda v: v.steps["published"], reverse=True)[:most]:
+            if (seconds := left()) <= 0:
+                return
+            tag = f"v{version.version}"
+            try:
+                accepted = rc._verdict(gh, hzlib.CORE, tag, min(seconds, ASK_SECONDS))
+            except OSError:
+                continue
+            at = epoch(read(record.verdict_file(tag)).get("at"))
+            if accepted is not None and at:
+                yield record.line_of("accepted" if accepted else "rejected", at, {"repo": version.repo, "version": version.version, "verdict": True})
 
 
 def _rows(value: Any) -> list[dict[str, Any]]:
@@ -283,7 +318,15 @@ def fill(rt: Any, days: float, left: Callable[[], float] = lambda: holds.GIT_SEC
     have = record.lines(now - 31 * DAY)
     folders = [str(row["folder"]) for row in [*seen.agents(now), *(r for r in reversed(have) if r["step"] in ("agent", "building", "review"))] if row.get("folder")]
     sources = Sources(statedir.root(), rt.providers.commands, rt.settings, now, days, left, begin)
-    return run(sources, [*dict.fromkeys(folders)][:40], have), sources.stopped
+    new = run(sources, [*dict.fromkeys(folders)][:40], have)
+    if days > TICK_DAYS:
+        until = float(rt.providers.clock.now()) + BACKFILL_SECONDS
+        asked = sources.judged([*have, *new], sources.since, ASKED_A_BACKFILL, lambda: until - float(rt.providers.clock.now()))
+    else:
+        asked = sources.judged([*have, *new], now - ASK_YOUNG, ASKED_A_TICK, left)
+    if found := missing(asked, [*have, *new]):
+        record.append([{**row, "from": "backfill"} if days > TICK_DAYS else row for row in found])
+    return [*new, *found], sources.stopped
 
 
 def tick(rt: Any, waits: Callable[[], bool] = lambda: False) -> None:

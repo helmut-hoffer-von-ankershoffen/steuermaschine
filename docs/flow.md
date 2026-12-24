@@ -3,7 +3,7 @@
 `sm flow` shows each change on its way through eight stations: asked, building, review, checks, merge queue, main, release candidate,
 released. It names what is held up and why, who works on it, what a release candidate holds and which station takes the most time.
 
-It reads files of this Mac only. It asks neither GitHub nor the tracker, so it answers at once, offline too. What sm cannot know is
+It reads files of this Mac only. It asks neither GitHub nor the tracker (only `--backfill` asks GitHub, for verdicts), so it answers at once, offline too. What sm cannot know is
 empty in the JSON and named under `Not known` in the text. It is never a guess and never a 0.
 
 ```sh
@@ -29,7 +29,7 @@ lines about agents, only steps, which are about 1 MB a month. Steps are never dr
 | `version`, `plugin`, `tagged`, `holds` | Of a version: what it holds, as numbers of pull requests, from git at the cut. Empty: nothing. Left out: git could not say it; a later line can. |
 | `members`, `titles` | Of a combined pull request: those it stands for. |
 | `last` | `true`: no release will ever hold this change, main is its end. |
-| `verdict` | `true` on `accepted` and `rejected`: the verdict of the release tail. Without it such a line does not count (see below). |
+| `verdict`, `failed_cut` | `true`: of `accepted` and `rejected`, the verdict of the release tail, or of `rejected` a cut that failed. Without one such a line does not count (see below). |
 | `from` | `backfill`: found later, not written when it happened. |
 
 Who writes it:
@@ -40,16 +40,18 @@ Who writes it:
 | `sm ship` | `review`, with issue, branch, head and pull request together: from here on the issue travels along |
 | the merge queue | `checks` (again with every new head), `queue` (green, waits for its turn), `main` with the commit |
 | the command guard (`sm guard git`) | `agent`, when an agent begins, comes back after 15 minutes or changes its folder |
-| the queue's loop, after a tick, at most every two minutes | what git and the answers kept of GitHub say and the record does not: merges past the queue, versions and what they hold |
+| the queue's loop, after a tick, at most every two minutes | what git and the answers kept of GitHub say and the record does not: merges past the queue, versions and what they hold; the verdicts of new candidates |
 
 The look of the queue's loop never delays a merge: it comes after the tick and without its lock, takes at most 10 seconds and ends at once
 when the queue has work. The next one goes on where it stopped and does not ask git again about what the record has.
 
 `accepted` and `rejected` are only the verdict of the candidate's release tail, as its first attempt wrote it to `acceptance.json` on the
-release, at the time that file names. TestFlight taking the upload is no verdict, and neither is a cut that failed. Every time sm reads
-the file (`sm why VERSION`, the newest candidate in `sm status`) it keeps the answer in `flow/verdicts/`, and the next look or backfill
-writes the line. The look itself asks GitHub nothing: until sm has read a verdict on this Mac, the candidate stays `published`, in the
-text of `sm flow` "being tested". Lines of these two steps without `verdict`, which an earlier sm wrote, stay in the file and do not count.
+release, at the time that file names. TestFlight taking the upload is no verdict. A look of the queue's loop reads the file for at most
+2 published candidates without a verdict, the newest first, only within 24 hours of publication; `sm flow --backfill` reads it once for
+those of its 14 days, within 90 seconds. What sm reads elsewhere (`sm why VERSION`, `sm status`) is kept in `flow/verdicts/` and used too.
+Until a verdict is read, the candidate stays `published`, in the text of `sm flow` "being tested". `sm flow` itself asks GitHub nothing.
+`rejected` with `failed_cut: true` is a candidate whose cut failed and that never became a release: its changes go to the next one.
+Lines of these two steps with neither mark, which an earlier sm wrote, stay in the file and do not count.
 
 The guard sees every command of an agent. It keeps the session, the agent, its role, the folder and the branch, at most once a minute
 in `flow/agents/`, and never the command.

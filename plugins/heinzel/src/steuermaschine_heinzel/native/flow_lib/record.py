@@ -29,7 +29,8 @@ STATIONS = ("asked", "building", "review", "checks", "queue", "main", "candidate
 VERSION_STEPS = ("cut", "published", "accepted", "rejected", "promoted")
 MOST_BYTES = 5_000_000  # about five months of steps
 AGENT_BYTES = 1_500_000  # a month as large as this takes no more lines about agents, only steps
-VERDICTS = ("accepted", "rejected")  # count only with `verdict`: sm once wrote them from TestFlight's taking of an upload
+# these count only with `verdict`, or `failed_cut` on a rejected one: sm once wrote them from TestFlight's taking of an upload
+VERDICTS = ("accepted", "rejected")
 STEPS = (*STATIONS[:6], "closed", *VERSION_STEPS, "agent")
 PREFIX = re.compile(r"^heinzel-management-")
 
@@ -132,8 +133,12 @@ def _whole(path: Path) -> Iterator[dict[str, Any]]:
             row = json.loads(line)
         except ValueError:
             continue
-        if isinstance(row, dict) and type(row.get("at")) in (int, float) and row.get("step") in STEPS and (row["step"] not in VERDICTS or row.get("verdict")):
+        if isinstance(row, dict) and type(row.get("at")) in (int, float) and row.get("step") in STEPS and _counts(row):
             yield row
+
+
+def _counts(row: dict[str, Any]) -> bool:
+    return row["step"] not in VERDICTS or bool(row.get("verdict") or (row["step"] == "rejected" and row.get("failed_cut")))
 
 
 def room(at: float) -> bool:
