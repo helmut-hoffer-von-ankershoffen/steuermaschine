@@ -144,7 +144,7 @@ def beads_tasks_done(bead: str = ID, evidence: str = typer.Argument(..., metavar
 @native("beads done-batch", writes=True, help=H(
     "Preview or close several verified beads in one tracker sync.",
     "Use after checking each fix or confirming a report is obsolete. Give a JSON list of bead and evidence pairs.",
-    "reads the local tracker by default. With --apply, checks every ID first, then closes each with its own reason.",
+    "reads the export of the tracker by default. With --apply, checks every ID first, then closes each with its own reason.",
     "sm work done-batch verified.json",
     "sm work done-batch verified.json --apply",
     'Example file: [{"bead":"abc","evidence":"Live on 0.9.58, verified in the phone gallery."}]\n'
@@ -183,7 +183,7 @@ def beads_tasks_ls(status: str = typer.Argument("in_progress", metavar="[STATUS]
 @native("beads tasks show", writes=False, replaces=("hz-tasks",), help=H(
     "One bead in full (capped at 1800 characters), with its worktree (<host>:<path>) when one is set.",
     "Use before working on, noting or closing a bead.",
-    "nothing (read-only: bd show, as text and as JSON).",
+    "nothing (read-only: the export of the tracker, else bd show).",
     "sm work show ligy",
     "sm work note ID TEXT"))
 @sync.synced_read
@@ -192,14 +192,13 @@ def beads_tasks_show(bead: str = ID) -> beads.TaskShown:
 
 
 @native("beads sync", writes=True, help=H(
-    "Sync this Mac's copy of the tracker with its Dolt remote now: pull, stamp this Mac's sync time, push.",
-    "Use when `sm status` shows a tracker sync ALARM or writes queued offline; every `sm work` write already syncs on its own.",
-    "pulls the remote into this Mac's tracker copy, sets the kv row sm.sync.<mac>, and pushes to the remote (bd dolt pull,\n"
-    "bd kv set, bd dolt push). A conflict stops with the command that shows it; nothing is resolved on its own.",
-    "sm work sync",
+    "Sync this Mac's copy of the tracker with its Dolt remote: pull, and push what changed when that is due.",
+    "Use when `sm status` shows a tracker sync ALARM, or with --now before you go on at another Mac. The service's tick does the same on its own.",
+    "pulls the remote into this Mac's tracker copy; with a push, sets the kv row sm.sync.<mac> first (bd dolt pull, bd kv set,\n"
+    "bd dolt push). A conflict stops with the command that shows it; nothing is resolved on its own.",
+    "sm work sync --now",
     "sm status",
-    "Writes (add, note, done, set, ...) pull before and push after under one lock; reads pull at most every\n"
-    "coord_tracker_sync_read_minutes. Offline, a write stays in this Mac's copy and is queued; the next sm work\n"
-    "command or this one pushes it."))
-def beads_sync() -> sync.Synced:
-    return sync.TrackerSync.of(runtime()).sync()
+    "Writes (add, note, done, set, ...) change this Mac's copy and return; the tick pulls every coord_tracker_sync_read_minutes\n"
+    "and pushes at most every coord_tracker_push_minutes. A push holds the tracker, so --now makes every other command wait."))
+def beads_sync(now: bool = typer.Option(False, "--now", help="Push now, without waiting until the last push is ten minutes old.")) -> sync.Synced:
+    return sync.TrackerSync.of(runtime()).sync(now)

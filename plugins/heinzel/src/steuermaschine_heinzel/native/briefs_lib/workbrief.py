@@ -4,7 +4,6 @@ identity, the rules, the worktree commands, the proofs and the report format. It
 
 from __future__ import annotations
 
-import json
 import re
 from typing import Any
 
@@ -61,10 +60,8 @@ def identity(commands: Any, clone: str, env: dict[str, str]) -> str:
 
 def bead_data(tracker: beads.Tracker, bead: str) -> tuple[str, str, str]:
     """(full id, title, description) of exactly one bead."""
-    full = tracker.exact(bead)
-    rows = json.loads(tracker.run("bd", "show", full, "--json"))
-    row = (rows if isinstance(rows, list) else [rows])[0]
-    return full, str(row.get("title") or ""), str(row.get("description") or "").strip()
+    row = tracker.known(bead)
+    return str(row["id"]), str(row.get("title") or ""), str(row.get("description") or "").strip()
 
 
 def generate(bead: str, repository: str = "", rt: Any = None) -> WorkBrief:

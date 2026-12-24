@@ -59,7 +59,8 @@ def beads_brief(topic: str = typer.Argument(..., metavar="TOPIC|BEAD", help="Sho
         from .tasks_lib import fields
 
         s = fields.Schema(runtime())
-        fields.move(s, bead, "building", ["--assignee", f"builder-{topic}"], worktree=made.worktree)  # the bead schema: brief writes phase, status, assignee, worktree
+        with s.t.writing():
+            fields.move(s, bead, "building", ["--assignee", f"builder-{topic}"], worktree=made.worktree)  # the bead schema: brief writes phase, status, assignee, worktree
     return made
 
 

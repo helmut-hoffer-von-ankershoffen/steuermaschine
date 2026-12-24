@@ -1,16 +1,17 @@
 """Keep the bead tracker of every follower Mac in step with the driver's, without a GitHub login on the follower.
 
 Each Mac holds its own embedded Dolt copy of the tracker (`.beads`). The Dolt remote sync (sync.py) needs a GitHub login
-on every Mac; a follower whose token is invalid drifted from the driver (1827 beads against 1523). Every tick the driver:
+on every Mac; a follower whose token is invalid drifted from the driver (1827 beads against 1523). Every tick the driver, after
+its own sync (`TrackerSync.tick`, the only place that pushes):
 
-1. pushes its copy to the Dolt remote (`bd dolt push`);
-2. for each follower named in `daemon_tracker_followers` (ssh aliases): lists the follower's beads over ssh, compares
+1. for each follower named in `daemon_tracker_followers` (ssh aliases): lists the follower's beads over ssh, compares
    them with its own, and
    - nothing differs: does nothing;
-   - the follower has a bead the driver lacks, or a bead edited later than the driver's: ALARM, nothing is copied (the
-     follower holds work the driver would overwrite);
+   - the follower has a bead the driver lacks, or a bead edited later than the driver's: nothing is copied (the follower
+     holds work the driver would overwrite). It is an ALARM once such an edit is older than GRACE_SECONDS: until then it is on
+     its way, with the follower's next push and the driver's next pull;
    - otherwise copies the driver's `.beads` directory to the follower (`rsync -a`, without lock files and daemon files);
-3. lists the follower again and raises an ALARM when the counts still differ.
+2. lists the follower again and raises an ALARM when the counts still differ.
 
 It never copies anything to a Mac that is not named, never uses `--delete`, and never runs on a Mac that does not drive.
 """
@@ -25,6 +26,7 @@ from typing import Any
 
 LIST = ("list", "--all", "--json", "--limit", "0")
 SKIP = ("*.lock", "daemon.*")
+GRACE_SECONDS = 1800.0
 REMOTE_PATH = 'PATH="/opt/homebrew/bin:$HOME/.local/bin:/usr/local/bin:$PATH"'  # bd is not on a non-interactive ssh PATH
 
 
@@ -48,6 +50,14 @@ def later(a: str, b: str) -> bool:
         return False
 
 
+def recent(at: str, now: float) -> bool:
+    """AT is less than GRACE_SECONDS ago; an unreadable time is not."""
+    try:
+        return now - datetime.fromisoformat(at.replace("Z", "+00:00")).timestamp() < GRACE_SECONDS
+    except ValueError:
+        return False
+
+
 def ahead(follower: dict[str, str], driver: dict[str, str]) -> list[str]:
     """What the follower has that the driver lacks: a missing bead, or one edited later."""
     return sorted(i for i, at in follower.items() if i not in driver or later(at, driver[i]))
@@ -62,8 +72,8 @@ def remote_dir(root: Path) -> str:
 
 
 class Mirror:
-    def __init__(self, commands: Any, root: str | Path, env: dict[str, str], followers: list[str]):
-        self.commands, self.root, self.env, self.followers = commands, Path(root), env, followers
+    def __init__(self, commands: Any, root: str | Path, env: dict[str, str], followers: list[str], now: float):
+        self.commands, self.root, self.env, self.followers, self.now = commands, Path(root), env, followers, now
 
     def local(self, *args: str, timeout: float = 120) -> tuple[int, str]:
         done = self.commands.run(["bd", *args], cwd=str(self.root), env=self.env, timeout=timeout)
@@ -82,13 +92,15 @@ class Mirror:
         return done.rc == 0, "" if done.rc == 0 else (said[-1][:160] if said else f"exit {done.rc}")
 
     def one(self, host: str, mine: dict[str, str]) -> tuple[str, str]:
-        """(state, line) for one follower: ok | copied | alarm. The line is empty when nothing happened."""
+        """(state, line) for one follower: ok | copied | waiting | alarm. The line is empty when nothing happened."""
         theirs = self.listed(host)
         if theirs is None:
             return "alarm", f"ALARM    tracker mirror: {host} did not answer `bd list` over ssh; its tracker was not compared"
         if theirs == mine:
             return "ok", ""
         extra = ahead(theirs, mine)
+        if extra and all(recent(theirs[bead], self.now) for bead in extra):
+            return "waiting", ""
         if extra:
             shown = ", ".join(extra[:5]) + (f" and {len(extra) - 5} more" if len(extra) > 5 else "")
             return "alarm", (f"ALARM    tracker mirror: {host} holds {len(extra)} bead(s) the driver lacks or has older ({shown}); "
@@ -102,10 +114,8 @@ class Mirror:
         return "copied", f"tracker mirror: {host} copied from the driver ({len(theirs)} -> {len(after)} beads)"
 
     def run(self) -> dict[str, tuple[str, str]]:
-        """The results by name: `push` and each follower, as (state, line); state is ok, copied or alarm."""
+        """The results by name: each follower, or `driver` when its own list is unreadable, as (state, line)."""
         out: dict[str, tuple[str, str]] = {}
-        code, text = self.local("dolt", "push", timeout=300)
-        out["push"] = ("ok", "") if code == 0 else ("alarm", f"ALARM    tracker mirror: the driver's `bd dolt push` failed: {(text.splitlines() or [f'exit {code}'])[-1][:160]}")
         code, text = self.local(*LIST)
         mine = rows_of(text) if code == 0 else None
         if mine is None:

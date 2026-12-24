@@ -75,7 +75,7 @@ def test_note_pr_claim_due_set_and_done_call_the_tracker_with_the_time_and_the_f
     invoke(rt, ["beads", "tasks", "claim", "abc", "builder-1", "--due", "2026-11-13 09:00"])
     assert invoke(rt, ["beads", "tasks", "due-set", "abc", "11:45"]).stdout == "ok\n"
     assert invoke(rt, ["work", "done", "abc", "live in 0.9.40"]).stdout == "closed heinzel-management-abc\n"
-    calls = bd(c)
+    calls = [call for call in bd(c) if call[1] != "export"]  # the export for the reads follows every write
     assert ["bd", "update", "heinzel-management-abc", "--append-notes", f"{stamp} root cause found"] in calls
     assert ["bd", "update", "heinzel-management-abc", "--append-notes", f"{stamp} PR #796 merged"] in calls
     assert ["bd", "update", "heinzel-management-abc", "--append-notes", f"{stamp} PR #797 open"] in calls
@@ -103,7 +103,7 @@ def test_done_refuses_a_partial_id_that_the_tracker_resolves_to_another_bead_and
     c = world()
     c.on(["bd", "show"], ok({"id": "heinzel-management-abc"}))  # one object instead of a list: the same bead
     assert invoke(app_runtime(tmp_path, c), ["work", "done", "heinzel-management-abc", "verified live"]).exit_code == 0
-    assert bd(c)[-1][:3] == ["bd", "close", "heinzel-management-abc"]
+    assert [call[:3] for call in bd(c)][-2:] == [["bd", "close", "heinzel-management-abc"], ["bd", "export"]]
 
 
 def test_note_pr_claim_and_due_set_refuse_a_partial_id_and_change_nothing(tmp_path):
@@ -154,7 +154,7 @@ def test_every_write_refuses_with_the_trackers_message_when_bd_fails_and_writes_
         assert done.exit_code == 1 and done.stdout == "", (prefix, args)
         assert 'Error: no issue found matching "nope"' in done.stderr and "exit 1" in done.stderr, (prefix, args)
         failed = next(i for i, call in enumerate(c.calls) if call[:len(prefix)] == prefix)
-        assert failed == len(c.calls) - 1, (prefix, args, c.calls)  # nothing ran after the failing call
+        assert c.calls[failed + 1:] == [["bd", "export"]], (prefix, args, c.calls)  # nothing was written after the failing call
     assert (tmp_path / "AGENTS.md").read_text() == TABLE  # no ask row for a bead that was not created
     c = world()
     c.on(["bd", "list"], ok("not json"))
@@ -187,7 +187,7 @@ def test_ids_that_are_not_of_the_projects_form_are_refused_before_bd_runs(tmp_pa
             assert done.exit_code == 2 and "not a bead id" in done.stderr and not c.calls, (bad, args)
     c = world()
     assert invoke(app_runtime(tmp_path, c), ["work", "note", "heinzel-management-uz3c.3", "x"]).exit_code == 0
-    assert c.calls[-1][2] == "heinzel-management-uz3c.3"
+    assert [call[2] for call in c.calls if call[1] == "update"] == ["heinzel-management-uz3c.3"]
 
 
 def test_due_ls_and_show_only_read(tmp_path):
@@ -205,7 +205,7 @@ def test_due_ls_and_show_only_read(tmp_path):
     assert invoke(rt, ["work", "list", "ready"]).stdout.splitlines()[3].startswith("ddd   P? -")
     assert ["bd", "ready", "--json"] in c.calls and ["bd", "list", "--json", "--limit", "0"] in c.calls and ["bd", "list", "--status", "in_progress", "--json", "--limit", "0"] in c.calls
     shown = invoke(rt, ["work", "show", "abc"]).stdout
-    assert shown.startswith("heinzel-management-abc\n") and len(shown) <= 1801
+    assert shown.startswith("heinzel-management-abc  ") and len(shown) <= 1801
     assert not [call for call in bd(c) if call[1] in ("update", "close", "create", "label")]
     c.on(["bd", "list"], ok("not json"))
     assert invoke(rt, ["work", "list"]).stdout == ""  # an empty listing prints nothing (core: no empty line)

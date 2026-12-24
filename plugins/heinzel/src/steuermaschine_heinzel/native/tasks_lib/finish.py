@@ -62,7 +62,7 @@ def finish(tracker: Tracker, path: Path, *, apply: bool) -> Batch:
     rows: list[Decision] = []
     records: dict[str, dict[str, Any]] = {}
     for bead, evidence in manifest(tracker, path).items():
-        record = tracker.exact_record(bead)
+        record = tracker.exact_record(bead) if apply else tracker.known(bead)
         status = record.get("status")
         if status == "closed" and record.get("close_reason") == evidence:
             action = "would clean" if tracker.placement_cleanup(record) else "already closed"
