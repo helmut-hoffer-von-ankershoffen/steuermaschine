@@ -34,6 +34,7 @@ from .queue_lib import (
     cut_off,
     known_failures,  # the registry reader of the queue slice: one copy
     runner_lost,
+    slow_machine,
 )
 from .why import PullRequestWhy, explain
 
@@ -58,6 +59,9 @@ TRAPS = {
                    "a second loss is never rerun: the runner host needs a look.",
     "cut_off": "cut off is read from GitHub's annotation: no test failed as far as the job got. A main run gets ONE automatic rerun when "
                "its log shows no failure either (sm queue why); a release/* or PR run gets none.",
+    "too_slow": "too slow is read from the job's log: its test sessions stopped at their limit, and no test had failed. A PR's first attempt gets "
+                "ONE automatic rerun, by the queue or by Core's own rerun workflow. Red again: the change makes the tests slower, or the "
+                "machine needs a look; release/* gets none.",
     "merge_rerun": "Merge tier (Core ADR 0149): a rerun of a red PR or main run is a valid repair, and a pass after it counts. "
                    "Read the log when it fails again; release/* keeps the first-attempt rule.",
     "blocked": "BLOCKED with every check green: merge-gate and coverage-floor are attached by SHA to another check suite. "
@@ -80,7 +84,7 @@ class CiSettings(BaseModel):
 class FailedJob(Model):
     name: str
     steps: list[str] = []  # the failed steps
-    cause: str  # DOWNLOAD | BROWSER_SETUP_TIMEOUT | TEST | UNKNOWN | runner-lost | cut off | AGGREGATE (repeats the failures of the other jobs)
+    cause: str  # DOWNLOAD | BROWSER_SETUP_TIMEOUT | TEST | UNKNOWN | runner-lost | cut off | too slow | AGGREGATE (repeats the failures of the other jobs)
     source: str = ""  # the tool or subsystem, when identified
     known: str = ""  # the bead of a known-failure registry entry that matches the job
 
@@ -291,6 +295,9 @@ def decide(target: int, kind: str, runs: list[RunFailure], gates: list[str], pen
                     TRAPS["runner_lost"])
         if set(kinds) <= {runner_lost.CAUSE, cut_off.CAUSE}:
             return (f"{label}: every failed job was ended from outside -> {names}", "sm queue why   (a main run is rerun once by itself)", TRAPS["cut_off"])
+        if kinds == [slow_machine.CAUSE]:
+            return (f"{label}: every failed job ran out of its time, and no test had failed -> {names}",
+                    "sm queue why   (its first attempt is repeated once by itself)", TRAPS["too_slow"])
         if "UNKNOWN" in kinds:
             return f"{label}: {len(jobs)} failed job(s), cause not identified for at least one -> {names}", f"sm ci faillog {first_run.run}", TRAPS["unknown"]
         if rerun_repairs:
