@@ -14,6 +14,9 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
   tracker, so it answers at once, offline too, and names what it does not know. The steps are noted where they happen (`sm work`, `sm
   ship`, the merge queue); an agent is seen through the command guard, its folder and branch only, never a command. `sm flow
   --backfill` fills in the last 14 days once. `--format json` is a stable contract: docs/flow.md.
+- `sm flow --history` shows how those numbers went: for each day of the last 7, 30 or up to 90 days, or with `--days 1` for each hour. The
+  last value is always the one `sm flow` shows, by the same functions. A day nobody recorded is a gap, never a zero. How many agents and
+  virtual machines were at work is noted from now on. Each measure also says how many changes or checks it is made of (`cases`).
 - `sm status --runners --format json` lists the jobs that wait for one of our own runners as `jobs_waiting`, the oldest first, in the
   shape of `jobs_now`. Until now only waiting jobs of hosted runners were counted. It takes no further call to GitHub.
 - What is written into the tracker on a Mac that does not drive now reaches GitHub by itself, within about five minutes: its follower job

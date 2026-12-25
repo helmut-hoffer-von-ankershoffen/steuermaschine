@@ -10,6 +10,7 @@ empty in the JSON and named under `Not known` in the text. It is never a guess a
 sm flow                      # the last 24 hours
 sm flow --hours 72           # another window for times, counts and finished changes
 sm --format json flow        # the contract below
+sm flow --history            # the same numbers for each of the last 7 days; --days 30 or 90 for more, --days 1 for each hour
 sm flow --backfill           # once: fill the record from the last 14 days; a second time adds nothing
 ```
 
@@ -73,14 +74,40 @@ Fields may be added. None changes its meaning; a change that breaks a reader get
   and `holds[]`, keys of changes. A rejected one keeps what it held; its changes go back to main and into the next one.
   One that failed and is published after all is `published`. A combined pull request is not listed: its members are the changes.
 - `hours[]`: `at`, `merged`, `candidates`, `bugs_opened`, `bugs_closed`.
-- `measures`: each `{now, before, target, unit}`: `lead_time` and `ask_to_candidate` (`min`), `candidates_per_hour` (`per hour`), `first_try_green`
-  (`share`), `reruns_per_merge` (`per merge`), `bugs_open` and `bugs_found_by_owner` (`bugs`), `agents_busy` (`agents`), `vms_busy` (`VMs`).
+- `measures`: each `{now, before, target, unit, cases}`; `before` is the same over the seven days before the window, `cases` how many changes or
+  checks `now` is made of. `candidates_per_hour` (`per hour`, only the hours from 7 to 23 in Berlin), `first_try_green` (`share`, whole days: yesterday and
+  today), `reruns_per_merge` (`per merge`), `bugs_open` and `bugs_found_by_owner` (`bugs`; its `before` is the average for a window as long as this one),
+  `agents_busy` (`agents`), `vms_busy` (`VMs`).
+- Two of them are medians in `min` until a change could be installed first, in a release candidate or a release. `lead_time` begins with the work on it,
+  `ask_to_candidate` with the ask. They are not made of the same changes: a pull request without an issue was never asked for, so it is only in the first.
 - `slowest`: `station` and its `share` of the usual time. Only a station that at least 5 changes left in the window can be named; with none, `slowest` is
-  empty and the text has no such line. `gaps[]`: what is not known, one sentence each.
+  empty and the text has no such line. `gaps[]`: what is not known, one sentence each. `unlisted`: how many changes `stations` count and `items`, at
+  most 200, leave out.
+
+## The history, `sm --format json flow --history --days 30`
+
+The same numbers over time, by the same functions; nothing is computed twice in two ways. The last value of every list is now, the one `sm flow` shows.
+
+- `days` (1 to 90) and `bucket`: `day`, or `hour` with `--days 1`. `slots[]`: `{since, until}` of each point, the oldest first. A day is a calendar day
+  in Berlin; the last slot is the 24 hours up to now, or the hour that is not over. `since`: when the record of the changes begins.
+- `measures`: each `{unit, target, since, values[], cases[]}` with one value per slot. `since`: from when on there are records of this one.
+  `reruns_per_merge` is not there: nobody measures it.
+- `stations[]`: `id`, `title`, `counts[]` (how many changes were there, on average over the slot; of `released` how many were released), `minutes[]` (the
+  usual time there) and `left[]` (how many changes that is made of).
+- With `hour`, a time, a rate or a sum is that of the 24 hours before the end of the slot: what `sm flow` said then. An hour alone has too few changes.
+  `first_try_green` is counted by the day and has only its last value there.
+- A slot that nobody recorded, or not from its beginning, is `null`, and so is a median of nothing. It is never 0 and never a guess.
+- Bugs come from the tracker, which knows them from its beginning. An issue that is put off now counts at no time, nobody notes since when it is.
+  A pull request the backfill found closed counts nowhere after its last step: it was closed by then, nobody knows when.
+- What needs a release candidate (`lead_time`, `ask_to_candidate`, `candidates_per_hour`, the stations `main` and `candidate`) begins with the first
+  candidate the record knows, which can be later than `since` of the record.
+- How many agents and virtual machines were at work is kept only since sm notes it: `flow/at-work-YYYY-MM.jsonl` gets a line from the queue's loop when a
+  number changed, at most every five minutes, else once an hour. The value of a slot is the average; `null` when less than half of it is known.
 
 ## What it cannot know
 
 - `reruns_per_merge` is always empty: nothing on this Mac counts how often a run was started again.
+- How many agents and virtual machines were at work before sm noted it.
 - Runners of GitHub do not appear as workers: sm keeps only the jobs of our own machines.
 - An agent on another Mac is seen only there.
 - The machines are as old as the last `sm status --runners`, the issues as old as the copy of the tracker; past a quarter of an hour

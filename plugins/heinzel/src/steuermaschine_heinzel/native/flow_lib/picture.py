@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Iterable
+from bisect import bisect_right
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from datetime import UTC, datetime
 from statistics import median
 from typing import Any, cast
 
+from ..measure_lib.sources import bounds, day_of
 from ..status_lib import goals
-from . import changes, model, names, words
+from . import at_work, changes, model, names, words
+from .at_work import BUSY, STALE_MACHINES
 from .catch_up import epoch, station_of
 from .changes import ORDER, Change
 from .facts import DAY, Facts
@@ -22,13 +25,19 @@ NEXT = {"asked": {"building"}, "building": {"review", "checks"}, "review": {"bui
         "queue": {"building", "review", "checks", "main"}, "main": {"candidate", "released"}, "candidate": {"main", "released"}, "released": set[str]()}
 WEEK = 7 * DAY
 ENOUGH_FOR_SLOWEST = 5  # changes that went on in the window: fewer do not make a station the slowest
-BUSY, IDLE = 600.0, 3600.0  # an agent seen this recently works, or has paused; seen longer ago it is gone
+IDLE = 3600.0  # an agent seen this recently has paused; seen longer ago it is gone
 LATE, LEAST = 1.6, 30.0  # held up: longer here than this many times the usual, and at least so many minutes
 LEFT_ALONE = DAY  # an issue in work at which no agent was seen for this long
-STALE_ISSUES, STALE_MACHINES, STALE_QUEUE, QUIET = 900.0, 1200.0, 900.0, 1800.0
-BUILDS_TARGET = 2.0  # release candidates per working hour, as in `sm status --releases`
-FIRST_TRY_TARGET = 0.9
+STALE_ISSUES, STALE_QUEUE, QUIET = 900.0, 900.0, 1800.0
+TARGETS = {"candidates_per_hour": 2.0, "first_try_green": 0.9}  # release candidates per working hour, as in `sm status --releases`
 Span = tuple[str, float, float, str]  # station, from, to, the next station
+Frame = tuple[float, float]  # from, to
+Figure = tuple[float | None, int | None]  # a value and how many cases it is made of; None: not known, or no question of cases
+# When the way of a change begins, for the two measures of how long it takes until it can be installed.
+BEGINS: dict[str, Callable[[Change], float | None]] = {
+    "lead_time": lambda c: c.reached("building") or c.reached("review") or c.reached("checks"),
+    "ask_to_candidate": lambda c: c.asked,
+}
 
 
 def stamp(at: float) -> str:
@@ -44,6 +53,15 @@ def clock(at: float, now: float) -> str:
 def middle(values: Iterable[float]) -> float | None:
     found = list(values)
     return median(found) if found else None
+
+
+def merged(change: Change) -> bool:
+    return any(change.reached(name) is not None for name in ("main", "candidate", "released"))
+
+
+def given_up(change: Change) -> float | None:
+    """When its issue was closed without a merge, or its pull request ended: from then on it is no change any more."""
+    return None if merged(change) else change.closed if change.bead else change.ended
 
 
 class Picture:
@@ -62,30 +80,59 @@ class Picture:
         for version in self.versions:
             found.ship(version)
         self.collection = found
-        self.changes = [c for c in found.all() if self._under_way(c)]
+        ways = [c for c in found.all() if self._goes_on(c)]
+        self.changes = [c for c in ways if given_up(c) is None]
+        self.past = [c for c in ways if given_up(c) is not None]  # they waited too, until then
         self.by_key = {c.key: c for c in self.changes}
         self.releasing = {v.repo for v in self.versions if "promoted" in v.steps or v.candidate}
         self.spans = [span for c in self.changes for span in self._spans(c)]
-        self.usual = {name: middle(self._spent(name, facts.since, facts.now)) for name in ORDER}
+        self.usual = {name: middle(self.spent(name, facts.since, facts.now)) for name in ORDER}
         self.tended = {c.key for row in facts.agents if (c := self._worked_on(row)) is not None}  # an agent was there in the last day
         self.watched = any(row["step"] == "agent" and facts.now - float(row["at"]) >= LEFT_ALONE for row in facts.lines)
         self.workers = self._workers()
+        available = self._available()
+        self.ready = [(c, at) for c in self.changes if (at := available.get(c.key)) is not None]
+        self.bugs = [c for c in found.by_bead.values() if c.kind == "bug" and c.asked is not None]
 
-    def _under_way(self, change: Change) -> bool:
-        """Its way, when there is one: an issue closed without a pull request, or a pull request that ended, is no change any more."""
+    def _goes_on(self, change: Change) -> bool:
+        """Its way, when there is one. Not one that is put off (since when is not known), the number of a version, or a combined pull request."""
         change.trail = changes.way(change)
-        merged = change.reached("main") is not None or change.reached("candidate") is not None or change.reached("released") is not None
-        gone = change.ended if not change.bead else change.closed is not None
         combined = not change.bead and any(pr in self.collection.members for pr in change.prs)  # its members are the changes
-        return bool(change.trail) and (merged or not (gone or change.put_off)) and not change.release and not combined
+        return bool(change.trail) and (merged(change) or not change.put_off) and not change.release and not combined
 
     # -- time
     def _spans(self, change: Change) -> list[Span]:
         return [(station, at, until, after) for (station, at), (after, until) in zip(change.trail, change.trail[1:], strict=False)]
 
-    def _spent(self, station: str, since: float, until: float) -> list[float]:
+    def spent(self, station: str, since: float, until: float) -> list[float]:
         """The known minutes at STATION of what left it between SINCE and UNTIL."""
         return [(end - at) / 60 for name, at, end, after in self.spans if name == station and since <= end <= until and after in NEXT[name]]
+
+    def stays(self, change: Change) -> Iterator[tuple[str, float, float]]:
+        """(station, from, to) as `stations` counts it: what is at its end stays in sight for one window, what was given up is gone.
+        A stay that ended nobody knows when is left out."""
+        gone = given_up(change)
+        last = change.since + self.f.hours * 3600 if self.ended_here(change) else float("inf")
+        for index, (station, at) in enumerate(change.trail):
+            until = change.trail[index + 1][1] if index + 1 < len(change.trail) else last
+            until = until if gone is None else min(until, gone)
+            if until != change.found_ended:
+                yield station, at, until
+
+    def there(self, slots: Sequence[Frame]) -> dict[str, list[float]]:
+        """How many changes were at each station, on average over each of SLOTS, which follow each other."""
+        ends, sums = [until for _, until in slots], {name: [0.0] * len(slots) for name in ORDER}
+        for change in [*self.changes, *self.past]:
+            for station, at, until in self.stays(change):
+                for index in range(bisect_right(ends, at), len(slots)):
+                    begin, end = slots[index]
+                    if begin >= until:
+                        break
+                    sums[station][index] += max(0.0, min(end, until) - max(begin, at))
+        return {name: [total / (end - begin) for total, (begin, end) in zip(totals, slots, strict=True)] for name, totals in sums.items()}
+
+    def released(self, frame: Frame) -> int:
+        return sum(1 for c in self.changes if c.station == "released" and frame[0] <= c.since < frame[1])
 
     def ended_here(self, change: Change) -> bool:
         """Main is the last stop of a change that no release will hold."""
@@ -102,7 +149,7 @@ class Picture:
         out, unread = [], self._unread()
         for name in ORDER:
             here = [c for c in self.changes if name not in unread and c.station == name and (c.since >= self.f.since or not self.ended_here(c))]
-            before = middle(self._spent(name, self.f.since - WEEK, self.f.since))
+            before = middle(self.spent(name, self.f.since - WEEK, self.f.since))
             usual = self.usual[name]
             out.append(model.Station(
                 id=cast(Any, name), title=TITLES[name], count=None if name in unread else len(here), oldest_minutes=max((round((self.f.now - c.since) / 60) for c in here), default=None),
@@ -112,7 +159,7 @@ class Picture:
 
     def slowest(self) -> model.Slowest | None:
         known = {name: value for name, value in self.usual.items() if value}
-        ranked = [name for name in known if len(self._spent(name, self.f.since, self.f.now)) >= ENOUGH_FOR_SLOWEST]
+        ranked = [name for name in known if len(self.spent(name, self.f.since, self.f.now)) >= ENOUGH_FOR_SLOWEST]
         if not ranked:
             return None
         name = max(ranked, key=lambda key: known[key])
@@ -251,57 +298,47 @@ class Picture:
                     out[change.key] = min(at or 0, out.get(change.key, at or 0))
         return out
 
+    def figure(self, name: str, frame: Frame) -> Figure:
+        """The value of the measure NAME over FRAME (of the open bugs: at its end), the same way for now, for before and for the history."""
+        since, until = frame
+        if name in BEGINS:
+            took = [(at - start) / 60 for c, at in self.ready if since <= at < until and (start := BEGINS[name](c)) is not None and start <= at]
+            return round(median(took)) if took else None, len(took)
+        if name == "candidates_per_hour":
+            worked = sum(b - a for a, b in goals.working_segments(since, until)) / 3600
+            made = [at for at in self.published(since, until) if goals.working_segments(at, at + 1)]
+            known = bool(self.f.lines) and float(self.f.lines[0]["at"]) <= since
+            return (round(len(made) / worked, 2), len(made)) if worked and known else (None, None)
+        if name == "first_try_green":
+            return self._green(since, until)
+        if not self.f.beads:
+            return None, None
+        if name == "bugs_open":
+            return sum(1 for c in self.bugs if (c.asked or 0) <= until and (c.closed is None or c.closed > until)), None
+        return sum(1 for c in self.bugs if c.asked_by == "owner" and since <= (c.asked or 0) < until), None
+
     def measures(self) -> model.Measures:
-        f = self.f
+        f, out = self.f, model.Measures()
         now, before = (f.since, f.now), (f.since - WEEK, f.since)
-        available = self._available()
-        ready = [(c, at) for c in self.changes if (at := available.get(c.key)) is not None and at >= before[0]]
-
-        def took(frame: tuple[float, float], begin: Callable[[Change], float | None]) -> float | None:
-            value = middle((at - start) / 60 for c, at in ready if frame[0] <= at < frame[1] and (start := begin(c)) is not None and start <= at)
-            return None if value is None else round(value)
-
-        def rate(frame: tuple[float, float]) -> float | None:
-            worked = sum(b - a for a, b in goals.working_segments(*frame)) / 3600
-            known = bool(f.lines) and float(f.lines[0]["at"]) <= frame[0]
-            made = [at for at in self.published(*frame) if goals.working_segments(at, at + 1)]
-            return round(len(made) / worked, 2) if worked and known else None
-
-        bugs = [c for c in self.collection.by_bead.values() if c.kind == "bug" and c.asked is not None]
-
-        def open_at(at: float) -> int:
-            return sum(1 for c in bugs if (c.asked or 0) <= at and (c.closed is None or c.closed > at))
-
-        def owners(frame: tuple[float, float]) -> int:
-            return sum(1 for c in bugs if c.asked_by == "owner" and frame[0] <= (c.asked or 0) < frame[1])
-
-        out = model.Measures()
-        begun: Callable[[Change], float | None] = lambda c: c.reached("building") or c.reached("review") or c.reached("checks")  # noqa: E731
-        out.lead_time = model.Measure(now=took(now, begun), before=took(before, begun), unit="min")
-        out.ask_to_candidate = model.Measure(now=took(now, lambda c: c.asked), before=took(before, lambda c: c.asked), unit="min")
-        out.candidates_per_hour = model.Measure(now=rate(now), before=rate(before), target=BUILDS_TARGET, unit="per hour")
-        out.first_try_green = model.Measure(now=self._green(*now), before=self._green(*before), target=FIRST_TRY_TARGET, unit="share")
-        if f.beads:
-            out.bugs_open = model.Measure(now=open_at(f.now), before=open_at(f.now - WEEK), unit="bugs")
-            out.bugs_found_by_owner = model.Measure(now=owners(now), before=round(owners(before) * f.hours * 3600 / WEEK, 1), unit="bugs")
-        if f.agents:
-            out.agents_busy = model.Measure(now=self._busy("agent"), unit="agents")
-        if self._read_machines():
-            out.vms_busy = model.Measure(now=self._busy("vm"), unit="VMs")
+        for name in ("lead_time", "ask_to_candidate", "candidates_per_hour", "first_try_green", "bugs_open", "bugs_found_by_owner"):
+            measure: model.Measure = getattr(out, name)
+            measure.now, measure.cases = self.figure(name, now)
+            measure.before = self.figure(name, (f.now - WEEK, f.now - WEEK) if name == "bugs_open" else before)[0]
+            measure.target = TARGETS.get(name)
+        if out.bugs_found_by_owner.before is not None:  # as many days as the window has
+            out.bugs_found_by_owner.before = round(out.bugs_found_by_owner.before * f.hours * 3600 / WEEK, 1)
+        out.agents_busy.now, out.vms_busy.now = at_work.agents(f.agents, f.now), at_work.vms(f.machines, f.now)
         return out
 
-    def _busy(self, kind: str) -> int:
-        return sum(1 for w in self.workers if w.kind == kind and w.state == "busy")
-
-    def _green(self, since: float, until: float) -> float | None:
-        """The share of pull requests whose checks were green at the first try, of the days that lie in the frame."""
-        first, last = (stamp(at)[:10] for at in (since, until - 1))
-        days = [r for r in self.f.tries if first <= str(r.get("day")) <= last and (until >= self.f.now or str(r.get("day")) != last)]
+    def _green(self, since: float, until: float) -> Figure:
+        """The share of pull requests whose checks were green at the first try, of the days that lie in the frame, and how many they were."""
+        first, last = day_of(since), day_of(until - 1)
+        days = [r for r in self.f.tries if first <= str(r.get("day")) <= last and (until >= self.f.now or bounds(str(r["day"]))[1] <= until)]
         runs = sum(int(r.get("runs") or 0) for r in days)
-        return round(sum(int(r.get("green") or 0) for r in days) / runs, 2) if runs else None
+        return (round(sum(int(r.get("green") or 0) for r in days) / runs, 2), runs) if runs else (None, None)
 
     # -- what is missing
-    def gaps(self, more: int) -> list[str]:
+    def gaps(self) -> list[str]:
         f, out = self.f, []
         seen = max((float(a["seen"]) for a in f.agents), default=None)
         if seen is None:
@@ -326,8 +363,6 @@ class Picture:
         unknown = [f"{v.plugin} {v.version}".strip() for v in self.versions if v.holds is None and v.state()[1] >= f.since]
         if unknown:
             out.append(f"What {', '.join(unknown[-3:])} holds is not known yet.")
-        if more:
-            out.append(f"{more} more changes are counted at their station but not listed.")
         return out
 
 
@@ -335,4 +370,4 @@ def draw(facts: Facts) -> model.Flow:
     picture = Picture(facts)
     items, more = picture.items()
     return model.Flow(as_of=stamp(facts.now), since=stamp(facts.since), stations=picture.stations(), items=items, workers=picture.workers[:MOST],
-                      candidates=picture.candidates(), hours=picture.hours(), measures=picture.measures(), slowest=picture.slowest(), gaps=picture.gaps(more))
+                      candidates=picture.candidates(), hours=picture.hours(), measures=picture.measures(), slowest=picture.slowest(), unlisted=more, gaps=picture.gaps())

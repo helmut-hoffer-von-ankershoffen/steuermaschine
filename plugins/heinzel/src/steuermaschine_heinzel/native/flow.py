@@ -18,9 +18,10 @@ from steuermaschine.native import native, runtime
 from .. import state as statedir
 from .coord_lib.base import tracker_dir
 from .flow_lib import record
-from .flow_lib.model import Filled, Flow
+from .flow_lib.model import Filled, Flow, History
 
 DAYS = 14  # how far back --backfill goes
+WEEK, MOST = 7, 90  # days of --history
 
 
 @native("flow", writes=False, help=H(
@@ -30,12 +31,18 @@ DAYS = 14  # how far back --backfill goes
     "sm flow",
     "sm why PR",
     "It reads only this machine and waits for nothing, neither GitHub nor the tracker (--backfill alone asks GitHub for verdicts). What it cannot know is named under\n"
-    "`Not known` and is empty in the JSON, never a guess. `--format json` is a stable contract: docs/flow.md."))
+    "`Not known` and is empty in the JSON, never a guess. `--history` shows the same numbers day by day, `--history --days 1` hour by hour; their last value is now.\n"
+    "`--format json` is a stable contract: docs/flow.md."))
 def flow(hours: float = typer.Option(24, "--hours", min=1, max=336, metavar="HOURS", help="The window for times, counts and finished changes."),
-         backfill: bool = typer.Option(False, "--backfill", help=f"Fill the record from the queue, git, the releases and the verdicts of release candidates on GitHub of the last {DAYS} days, and print what was added.")
-         ) -> Flow | Filled:
+         backfill: bool = typer.Option(False, "--backfill", help=f"Fill the record from the queue, git, the releases and the verdicts of release candidates on GitHub "
+                                                                      f"of the last {DAYS} days, and print what was added."),
+         history: bool = typer.Option(False, "--history", help="Show how the numbers were on each day instead of where the changes stand."),
+         days: int | None = typer.Option(None, "--days", min=1, max=MOST, metavar="DAYS", help=f"With --history: how many days back, 1 for the hours of the last day. Default {WEEK}.")
+         ) -> Flow | Filled | History:
     from .flow_lib import catch_up, facts, picture  # here, not above: every sm command, the guard of each agent too, loads this file
 
+    if days is not None and not history:
+        raise Refuse("--days belongs to --history: sm flow --history --days 30")
     rt: Any = runtime()
     if backfill:
         new, _ = catch_up.fill(rt, DAYS)
@@ -44,4 +51,10 @@ def flow(hours: float = typer.Option(24, "--hours", min=1, max=336, metavar="HOU
         root = str(tracker_dir(rt.settings))
     except Refuse:  # no tracker is named in the settings: the pull requests are shown all the same
         root = ""
-    return picture.draw(facts.load(Path(statedir.root()), rt.settings, root, float(rt.providers.clock.now()), hours))
+    state, now = Path(statedir.root()), float(rt.providers.clock.now())
+    if history:
+        from .flow_lib import history as over_time
+
+        back = WEEK if days is None else days
+        return over_time.draw(facts.load(state, rt.settings, root, now, 24, back), back)
+    return picture.draw(facts.load(state, rt.settings, root, now, hours))
