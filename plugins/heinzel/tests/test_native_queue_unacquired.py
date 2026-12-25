@@ -272,6 +272,7 @@ def test_setup_reruns_need_every_job_and_never_touch_main_or_a_release_or_focuse
 SLOW = stamped("!!!!!!! xdist.dsession.Interrupted: session-timeout: 660.0 sec exceeded !!!!!!!!", "15967 passed, 1 skipped in 682.16s (0:11:22)",
                "✗ tests 692.6s", "##[warning]tests took 693s, over 85% of its 660s cap", "make: *** [test-parallel] Error 2", EXIT)
 SECOND = SLOW.replace("660", "420").replace("✗ tests", "✗ integration-2")
+SERIAL = SLOW.replace("xdist.dsession.Interrupted: ", "").replace("660", "570").replace("✗ tests", "✗ macos")  # one test after another
 RED_STEP = {"name": "units", "conclusion": "failure"}
 
 
@@ -281,10 +282,10 @@ def slow_run(hub, log=SLOW, steps=(RED_STEP,), conclusion="failure"):
 
 
 def test_a_job_out_of_time_without_a_failing_test_is_repeated_once_and_does_not_alarm(hub, monkeypatch):
-    slow_run(hub, SLOW + "\n" + SECOND, [RED_STEP, RED_STEP | {"name": "integration"}])
+    slow_run(hub, SLOW + "\n" + SECOND + "\n" + SERIAL, [RED_STEP, RED_STEP | {"name": "integration"}, RED_STEP | {"name": "macos"}])
     own = {"name": "macOS tests", "detailsUrl": f"https://github.com/{hzlib.CORE}/actions/runs/9/job/1"}
     assert unacquired.holds(q(), item(), [own])  # neither `needs work` nor the alarm `queue-red`
-    assert "too slow (its tests ran past 660, 420 s, none had failed): macOS tests" in hub.notes[0]
+    assert "too slow (its tests ran past 660, 420, 570 s, none had failed): macOS tests" in hub.notes[0]
     monkeypatch.setattr(unacquired.time, "time", lambda: 9e9)  # the second attempt ends the same way
     hub.run["run_attempt"] = 2
     assert not unacquired.holds(q(), item(), [own]) and len(hub.sent) == 1

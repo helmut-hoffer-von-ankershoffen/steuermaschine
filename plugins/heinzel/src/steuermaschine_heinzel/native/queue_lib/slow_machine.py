@@ -22,7 +22,7 @@ from typing import Any
 from . import setup_failure
 
 CAUSE = "too slow"
-OUT_OF_TIME = re.compile(r"Interrupted: session-timeout: ([\d.]+) sec exceeded")
+OUT_OF_TIME = re.compile(r"!{3,} (?:xdist\.dsession\.Interrupted: )?session-timeout: ([\d.]+) sec exceeded !{3,}")  # a serial session says no Interrupted
 COMMAND_FAILED = "✗ "
 FAILING = re.compile(r"\b(?:TEST|E2E) failure |^\s*(?:FAILED|ERROR) |\b[1-9]\d* (?:failed|errors?)\b")
 RED = ("failure", "cancelled", "timed_out")
