@@ -33,7 +33,7 @@ from steuermaschine.native import native, runtime, writers_paused
 from steuermaschine.preflight import SKIP, PreflightReport, Step
 
 from .. import state as statedir
-from . import affected, gallery_sync, lock, suite
+from . import affected, gallery_sync, lock, startload, suite
 from . import preflight as _preflight
 from .affected_lib import select
 from .check_lib import budget, cheap, parts, patient, remote, required, slots, sm_repo
@@ -517,13 +517,13 @@ def push_check(rt: Any, wt: Path, base: str, local: bool) -> PushCheck:
     "under 4; a shared pool of file locks), at background priority. A run waits in line, first come first served, for a slot and\n"
     "for a 1-minute load at or under max(30, 2 * cores), up to 540 s; it gives its slot back while a command queues in the run\n"
     "lock, and that queue counts against the 540 s, not against the budget (--no-wait: no waiting at all). Then, a\n"
-    "or once the 120 s wall budget of the whole run spent with nothing\n"
+    "or once the 120 s wall budget of the whole run (600 s when the load is over the number of cores) spent with nothing\n"
     "failed: exit 75, never READY, never a receipt: run the same command again. A failure found before the budget ended still\n"
     "fails (exit 1). Only a selection of more than 40 test files (and a change nothing narrows) is left to CI: the receipt then\n"
     "stores deferred: true and ci_must_run, and `sm check`, `sm ship` and `sm review verdict --approve` print \"deferred to CI: ...\".\n"
     "A type check stopped at its own limit (124) or without a slot (75) still fails.\n"
     "The hook's whole-suite Vitest step (no test file named) runs in the heavy lane, alone under the load bars, never in a fast slot.\n"
-    "--extended gives the same focused work a 600 s wall budget. It keeps each command limit and leaves whole-suite\n"
+    "--extended gives the same focused work a 600 s wall budget from the start. It keeps each command limit and leaves whole-suite\n"
     "selection to the existing rules. It cannot be combined with --allow-full.\n"
     "E2E lanes never run here. --sel FILE adds Python and Vitest files. When Core selects all of Vitest, "
     "named Vitest files run locally and hosted CI must run the complete suite.\n"
@@ -674,7 +674,7 @@ def check(worktree: Path | None = typer.Argument(None, metavar="WORKTREE", help=
         if lease := grant.lease:
             if not (full or allow_full):  # the local run is a signal with a wall budget (check_lib/budget.py); --full is the coordinator's call
                 seconds = budget.EXTENDED_SECONDS if extended or reason else budget.BUDGET_SECONDS  # a rerun is allowed once: it must reach a verdict
-                c.budget = budget.Budget(clock.now, seconds=seconds, note=slots.SLOW if prefix else "")
+                c.budget = budget.Budget(clock.now, seconds=seconds, note=slots.SLOW if prefix else "", busy=busy, say=rt.say)
                 lease.queued_for = c.budget.credit
                 spent = c.budget
 
@@ -722,7 +722,7 @@ def check(worktree: Path | None = typer.Argument(None, metavar="WORKTREE", help=
                       *(arg for name in skipped for arg in ("--skip", name))])
         recovery = (
             "Run the same command again, the extended budget is already in use: it goes on from here: what passed for this commit does not run again for 35 minutes."
-            if extended
+            if extended or (c.budget and c.budget.seconds >= budget.EXTENDED_SECONDS)
             else "The suggested command gives the same focused checks more time and goes on from here: what passed for this commit does not run again for 35 minutes."
         )
         if not skipped and ref == default:
@@ -741,6 +741,12 @@ def check(worktree: Path | None = typer.Argument(None, metavar="WORKTREE", help=
                           requires_full_pr=c.plan.web_deferred or c.plan.python_deferred, ran=c.ran, test_files=sorted(c.test_files), since=again.oldest, taken_over=sorted(again.used),
                           generated_at=datetime.fromtimestamp(providers.clock.now()).astimezone().isoformat(timespec="seconds"))
     return settle(rt, report, ref, default, "; ".join([*([reason] if reason else []), *repeats]))
+
+
+def busy() -> str:
+    """The machine's load in words when more wants to run than it has cores for, or ''. The plain load: whoever makes it, a step waits."""
+    load, cores = startload.raw_load(), machine().cores
+    return f"load {load:.0f} on {cores} cores" if cores and load > cores else ""
 
 
 def ran_and_not(steps: Sequence[Any], unrun: Sequence[str]) -> str:
