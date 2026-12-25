@@ -941,6 +941,68 @@ def test_extended_budget_runs_selected_guards_without_the_whole_suite(core, rt, 
     assert receipt["head"] == HEAD and receipt["base"] == MAIN
 
 
+def loaded(monkeypatch, over=1):
+    """A load OVER the number of cores: the run may start, and every step takes longer."""
+    monkeypatch.setattr(os, "getloadavg", lambda: (float((os.cpu_count() or 1) + over), 1.0, 1.0))
+
+
+def test_a_check_that_the_machines_load_slows_down_goes_on_by_itself_to_its_verdict(core, rt, monkeypatch):  # noqa: F811
+    """25 December 2026: 61 commands were cut off at 120 s with 53 s of work left in the median, and asked for again."""
+    machine = src_change(core)
+    runtime = rt(machine)
+    loaded(monkeypatch)
+    limits = []
+
+    def slow_ruff(argv):
+        runtime.providers.clock.t += 121
+        return Result(0, "", "")
+
+    machine.on("ruff format", slow_ruff)
+    real = check._preflight.gated
+    monkeypatch.setattr(check._preflight, "gated", lambda local, heavy, seconds, **kw: limits.append(seconds) or real(local, heavy, seconds, **kw))
+    done = invoke(runtime, ["check", str(core)])
+    assert done.exit_code == 0, done
+    assert runtime.providers.store.get_receipt(verdicts.CHECKS, HEAD)["head"] == HEAD
+    assert done.stderr.count("goes on up to 600 s instead of 120 s") == 1
+    assert limits and max(limits) == check.cheap.FAST_SECONDS  # what ends a hanging command is its own limit, as before
+
+
+@pytest.mark.parametrize(("elapsed", "rc", "expected"), [(601, 0, 75), (150, 124, 1), (150, 1, 1)])
+def test_a_loaded_machine_neither_checks_without_end_nor_excuses_a_hanging_or_failed_command(core, rt, monkeypatch, elapsed, rc, expected):  # noqa: F811
+    machine = src_change(core)
+    runtime = rt(machine)
+    loaded(monkeypatch)
+
+    def slow_type_check(argv):
+        runtime.providers.clock.t += elapsed
+        return Result(rc, "", "")
+
+    machine.on("uv run mypy", slow_type_check)
+    done = invoke(runtime, ["check", str(core)])
+    assert done.exit_code == expected, done
+    assert runtime.providers.store.get_receipt(verdicts.CHECKS, HEAD) is None
+    if expected == 75:
+        assert "local budget of 600 s is spent" in done.stderr and "the extended budget is already in use" in done.stderr
+
+
+def test_a_load_that_comes_during_the_check_counts_too(monkeypatch):
+    from steuermaschine_heinzel.native.check_lib import budget
+
+    now, busy, said = [0.0], [""], []
+    spent = budget.Budget(lambda: now[0], busy=lambda: busy[0], say=said.append)
+    now[0] = 100.0
+    spent.ensure()
+    assert spent.left() == 20.0 and said == []
+    busy[0] = "load 40 on 18 cores"
+    now[0] = 121.0
+    spent.ensure()
+    assert spent.left() == 479.0 and said == ["sm check: load 40 on 18 cores slows every step down: this run goes on up to 600 s instead of 120 s"]
+    busy[0] = ""  # the time stays: the run said so
+    now[0] = 601.0
+    with pytest.raises(budget.OverBudget, match="budget of 600 s is spent"):
+        spent.ensure()
+
+
 @pytest.mark.parametrize(("elapsed", "rc", "expected"), [(150, 124, 1), (601, 124, 75), (150, 1, 1)])
 def test_extended_budget_does_not_accept_unfinished_or_failed_mandatory_work(core, rt, elapsed, rc, expected):  # noqa: F811
     machine = src_change(core)
