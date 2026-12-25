@@ -72,6 +72,12 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
   the newest version is looked up, in the release counts, in `sm release verify` and in the live check of the Mini.
 - The queue names an unresolved review thread that holds a PR ("1 unresolved review thread holds the merge, every check is green:
   CodeQL src/a.py:12 ...") and raises an ALERT at once, not after 15 minutes. `sm why` says it in its first line, also while checks run.
+- `sm check` runs the tests closest to a change for up to five minutes, by the times Core has measured, instead of at most 40
+  files. Before, a wider selection ran only the tests named after the changed module, and a change with one file nobody can map
+  (a workflow, test data, an app source) ran none. Now Core's `related_tests.py --closest` is asked: changed tests first, then
+  unit and integration tests by their distance to the change. What does not fit is left to the pull request's CI and named in
+  the receipt (`tests_left_out`). A test that already ran among the standards tests does not run twice. With an older Core
+  the old question is asked as before.
 - `sm check` judges a test the same on every core. Beside runner VMs it still starts its commands below them, but pytest no longer:
   on an efficiency core a test needs half as much CPU time again, and good tests failed Core's rule on it. Instead pytest gets at
   most 4 workers while a VM works; that costs the VMs no more than the clamp did.

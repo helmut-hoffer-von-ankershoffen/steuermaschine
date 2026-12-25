@@ -148,6 +148,21 @@ def step_standards(c: Ctx) -> Step:
 
 
 TEST_LINE = re.compile(r"tests/unit/.*_test\.py")
+CLOSEST_LINE = re.compile(r"tests/(?:unit|integration)/.*_test\.py")
+NOT_COVERED = "not covered: "
+
+
+def closest_selection(c: Ctx, changed: list[str]) -> tuple[list[str] | None, str]:
+    """`related_tests.py --closest`: the unit and integration tests of the change, the closest first, and what they do not
+    cover. (None, "") when this Core cannot say it: an older one takes the option for a changed path and prints ALL. Any
+    other answer without the last line is read as none, and `hook_selection` decides."""
+    if not (c.wt / RELATED_SCRIPT).is_file():
+        return None, ""
+    rc, out = c.sh(["sh", "-c", 'exec "$@" 2>/dev/null', "sh", "uv", "run", "--quiet", "python", RELATED_SCRIPT, "--closest", *changed], cwd=c.wt)
+    *tests, last = [line.strip() for line in out.splitlines() if line.strip()] or [""]
+    if rc != 0 or not last.startswith(NOT_COVERED) or not all(CLOSEST_LINE.fullmatch(line) for line in tests):
+        return None, ""
+    return tests, last.removeprefix(NOT_COVERED)
 
 
 def hook_selection(c: Ctx, changed: list[str]) -> tuple[list[str] | None, str]:

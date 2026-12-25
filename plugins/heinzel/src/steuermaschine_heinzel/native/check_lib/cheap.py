@@ -55,7 +55,8 @@ from steuermaschine.preflight import FAIL, SKIP, Preflight, Step
 
 from ..lock_lib import refuse
 from ..preflight_lib import head
-from .budget import MAX_TEST_FILES, OverBudget, too_many
+from . import closest
+from .budget import OverBudget
 
 STEPS = ("tree", "ruff", "hook", "guards", "parity", "standards", "docs", "types", "web", "tests", "bound")
 HOSTED_GIT = {"GIT_CONFIG_GLOBAL": "/dev/null"}  # what a hosted runner has: no global git configuration, so no identity
@@ -123,6 +124,8 @@ class Plan:
     pytest_exact: bool = False
     python_deferred: bool = False
     lanes: list[str] = field(default_factory=list)  # the e2e lanes the selector names: never run here
+    ordered: bool = False  # `pytest` has the closest tests first
+    not_covered: str = ""  # what Core's closest tests leave out, in its own words
 
 
 @dataclass
@@ -260,6 +263,11 @@ def narrow(c: Ctx, p: Plan) -> None:
     mappable = [f for f in p.changed if not f.startswith(head.WEB_INPUTS)]
     if not mappable:
         p.pytest, p.narrowed = [], "the selector selects the full set; only web inputs changed, so no Python unit tests are selected"
+        return
+    near, p.not_covered = head.closest_selection(c, p.changed)
+    if near is not None:
+        p.pytest, p.ordered = near, True
+        p.narrowed = f"the selector selects the full set; {head.RELATED_SCRIPT} names the {len(near)} test file(s) closest to the change"
         return
     if not (c.wt / head.RELATED_SCRIPT).is_file():
         p.narrowed = f"the selector selects the full set and Core has no {head.RELATED_SCRIPT} to narrow it: the whole unit suite runs"
@@ -705,7 +713,7 @@ def verify_exact_pytest(report: Path, expected: list[str]) -> None:
 
 
 def pytest_batches(files: list[str], other_limit: int) -> list[list[str]]:
-    """Keep the input order within each group. Run smaller integration batches after the other selected tests."""
+    """Exactly named files, by number. Keep the input order within each group; smaller integration batches come last."""
     integration: list[str] = []
     other: list[str] = []
     for file in files:
@@ -760,18 +768,18 @@ def exact_pytest(c: Ctx, s: Step) -> Step:
     return s
 
 
-def run_selected_tests(c: Ctx, s: Step, files: list[str]) -> None:
+def run_selected_tests(c: Ctx, s: Step, files: list[str], costs: closest.Costs) -> None:
     """Run named files with their own evidence, stopping the selection at the first new failed batch."""
     explicit = set(c.plan.extra)
     named = [file for file in files if file in explicit]
     remaining = [file for file in files if file not in explicit]
     failures = len(s.failures)
-    for batch in pytest_batches(named, MAX_TEST_FILES):
+    for batch in closest.batches(named, costs):
         run_steps(c, s, [("named tests", [*head.PYTEST_FILES_CMD, *batch])], "fix the named test or its selection")
         if len(s.failures) > failures:
             return
-    for batch in pytest_batches(remaining, MAX_TEST_FILES):
-        head.run_tests(c, s, "selected", batch)
+    for batch in closest.batches(remaining, costs):
+        head.run_tests(c, s, "selected", batch, workers=closest.WORKERS)
         if len(s.failures) > failures:
             return
 
@@ -808,41 +816,50 @@ def step_tests(c: Ctx) -> Step:
             s.fail(f"{c.plan.narrowed}; it {outcome}; log {c.log("unit-suite", out)}\n{head.tail(out)}",
                    "fix the failing tests; when the run lock refuses the whole suite on this machine, the coordinator runs `sm check WORKTREE --allow-full`")
     if c.plan.narrowed and not whole:
-        s.warn(c.plan.narrowed + "; integration tests of the change run on CI")
+        s.warn(c.plan.narrowed + (f"; not covered: {c.plan.not_covered}" if c.plan.not_covered else "; integration tests of the change run on CI"))
     elif c.plan.narrowed and c.full:
         s.warn(c.plan.narrowed)
-    files_run = files
-    if why := too_many(files):
-        owned = set(owning_tests(c, files))
-        retained = owned.union(c.plan.extra, changed_unit_tests(c))
-        files_run = [file for file in files if file in retained]
-        if not files_run:
-            c.unrun = f"{why}, and no test owns a changed module or was eligible as a changed or named test"
-            c.ci.append(f"{len(files)} selected test files")
-            s.warn(f"no receipt: {c.unrun}")
-        else:
-            rest = len(files) - len(files_run)
-            if rest:
-                c.ci.append(f"{rest} of {len(files)} selected test files")
-                if not owned:
-                    c.plan.python_deferred = True
-                s.warn(f"{why}: {len(files_run)} owning, changed or explicitly named tests run here, {rest} are left to PR CI")
-    wide = len(files) - len(files_run)  # left to PR CI because the selection is too wide
-    files_run = defer_locked(c, s, files_run)
-    if why and not files_run and not c.unrun:
-        c.unrun = f"{why}, and the run lock refused every retained test file"
+    if c.plan.not_covered:
+        c.ci.append(f"what no selected test covers: {c.plan.not_covered}")
+    costs = closest.read(c.wt)
+    passed = [file for file in files if file in c.test_files]  # whole and green a moment ago, among the standards tests
+    todo = [file for file in files if file not in c.test_files]
+    always = {*c.plan.extra, *changed_unit_tests(c)}
+    files_run, left = closest.fitting(todo, costs, always)
+    if left and not c.plan.ordered:  # the change's own tests first, then by distance when Core can say it
+        own = set(owning_tests(c, todo))
+        rank = {file: place for place, file in enumerate(head.closest_selection(c, c.plan.changed)[0] or [])}
+        files_run, left = closest.fitting(sorted(todo, key=lambda file: (file not in own, rank.get(file, len(rank)))), costs, always)
+    owned = not left or bool(owning_tests(c, [*passed, *files_run]))
+    if not owned and not c.plan.ordered and not always.intersection(files):
+        files_run, left = [], todo
+        c.unrun = (f"{len(files)} selected test files take over {closest.SECONDS / 60:.0f} min, and no test owns a changed module "
+                   "or was eligible as a changed or named test")
         s.warn(f"no receipt: {c.unrun}")
-    run_selected_tests(c, s, files_run)
+    elif not owned:
+        c.plan.python_deferred = True  # none of the change's own tests ran here: the pull request must run them all
+    if left:
+        c.ci.append(closest.left_out(files, left, costs))
+    if left and not c.unrun:
+        s.warn(f"{len(files)} test files are selected, about {costs.minutes(files):.0f} min: the closest that fit {closest.SECONDS / 60:.0f} min run here, "
+               f"{len(left)} are left to PR CI")
+    unlocked = defer_locked(c, s, files_run)
+    refused = len(files_run) - len(unlocked)
+    if left and refused and not unlocked and not passed:
+        c.unrun = "the run lock refused every selected test file that fits the time"
+        s.warn(f"no receipt: {c.unrun}")
+    if c.budget is not None and unlocked:
+        c.budget.allow(sum(closest.START_SECONDS + sum(map(costs.of, batch)) / closest.WORKERS for batch in closest.batches(unlocked, costs)))
+    run_selected_tests(c, s, unlocked, costs)
     if c.plan.lanes:
         s.warn(f"e2e lanes the selector names are not run here: {', '.join(c.plan.lanes)}")
     s.data.update(tests=files, guards=len(c.plan.guards), selector=c.plan.selector, unit_suite=whole and c.full)
-    if len(files_run) != len(files):  # the receipt and the approval say how many ran here
-        s.data.update(tests_ran=len(files_run), tests_selected=len(files))
-    where = f"{len(files)} selected test file(s)"
-    if len(files_run) != len(files):
-        why_left = [*([f"over {MAX_TEST_FILES}"] if wide else []), *(["refused by the run lock"] if len(files) - len(files_run) > wide else [])]
-        where = (f"{len(files_run)} of {len(files)} selected test file(s) ran, "
-                 f"{len(files) - len(files_run)} deferred to PR CI ({', '.join(why_left)})")
+    where = f"{len(files)} selected test file(s)" + (f", {len(passed)} of them among the standards tests" if passed else "")
+    if left or refused:  # the receipt and the approval say how many ran here, and which did not
+        ran = len(passed) + len(unlocked)
+        s.data.update(tests_ran=ran, tests_selected=len(files), left_out=left)
+        why_left = [*([f"over {closest.SECONDS / 60:.0f} min"] if left else []), *(["refused by the run lock"] if refused else [])]
+        where = f"{ran} of {len(files)} selected test file(s) ran, {len(files) - ran} deferred to PR CI ({', '.join(why_left)})"
     suite = "the whole unit suite, " if whole and c.full else "the whole unit suite left to PR CI, " if whole else ""
     s.detail = f"{suite}{where}" if s.status != FAIL else ""
     return s

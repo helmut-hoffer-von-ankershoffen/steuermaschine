@@ -14,8 +14,8 @@ The wait covers a full pool and a load over the bar. Turns are tickets in `<dir>
 (a crashed waiter's ticket is dropped). A run that is still without a slot then is never READY: `pool` yields a `Grant`
 whose `deferred` holds the reason, and `sm check` ends with exit 75 (the same command again later). While a command of
 the run queues in the run lock the run gives its slot back (`Lease.release`) and takes a free one when it starts
-(`Lease.retake`); the queue time counts against the same wait. Only a selection of more than
-40 test files is left to CI, and that receipt says so. There is no simulator slot: sm check starts none.
+(`Lease.retake`); the queue time counts against the same wait. Of the selected
+tests what does not fit five minutes is left to CI, and that receipt names it. There is no simulator slot: sm check starts none.
 A granted run lowers its own priority with `nice` (10): the checks of builders never starve the live services of the machine,
 and every child process inherits it. macOS `taskpolicy -b` is not used: it confines a run to the efficiency cores, so
 Core's timed guards (120 s sessions, 5 s tests) then fail on time with nothing broken (measured again for ckj3b: a
