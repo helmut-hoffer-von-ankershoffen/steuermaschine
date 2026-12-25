@@ -121,6 +121,28 @@ def test_only_a_worktree_on_this_disk_is_named(home, tmp_path):
     assert "made-up-secret" not in kept and "a-private-name" not in kept
 
 
+def test_a_helper_is_where_it_works_and_not_where_its_session_began(home, tmp_path):
+    """Each command of a helper starts in the folder of its session again: that folder says nothing about the helper."""
+    start, tree, other = worktree(home, "start", "feat/session"), worktree(home), worktree(home, "other", "feat/map")
+    trunk = worktree(home, "trunk", "main")
+
+    def place(command, at, **more):
+        assert seen.note(hook(command, start, **{"agent_id": "a1", **more}), T0 + at)
+        row = seen.agents(T0 + at)[0]
+        return row["branch"], row["since"] - T0
+
+    assert place(f"python3 {trunk}/run.py '{tree}/src/clock.py'", 0) == ("fix/clock", 0)  # no `cd`: the first path on a branch
+    assert place("ls", 61) == ("fix/clock", 0)
+    assert place(f"cd {trunk} && ls", 122) == ("fix/clock", 0)  # a look at main or a scratch folder is part of the same work
+    assert place(f"cd {tmp_path} && ls", 183) == ("fix/clock", 0)
+    assert place(f"cat {other}/src/map.py", 244) == ("fix/clock", 0)  # it reads what another one builds
+    assert place(f"cd {other} && ls", 305) == ("feat/map", 305)
+    assert place("ls", 305 + seen.HOLDS + 1)[0] == "feat/session"  # too long ago: nothing better is known
+    assert len({row["branch"] for row in record.lines()}) == 3
+    assert place("ls", 9000, agent_id="") == ("feat/session", 9000)  # a session is where it is
+    assert place(f"cat {tree}/src/clock.py", 9061, agent_id="") == ("feat/session", 9000)
+
+
 def test_agents_that_go_to_and_fro_do_not_fill_the_record(home):
     one, two = worktree(home), worktree(home, "other", "feat/map")
     file = record.file_of(T0)
