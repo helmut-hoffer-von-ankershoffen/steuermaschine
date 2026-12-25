@@ -26,6 +26,7 @@ lines about agents, only steps, which are about 1 MB a month. Steps are never dr
 | `at` | When the step happened, in seconds since 1970. |
 | `step` | A station (`asked`, `building`, `review`, `checks`, `queue`, `main`), `closed`, a step of a version (`cut`, `published`, `accepted`, `rejected`, `promoted`), or `agent`. |
 | `repo`, `pr`, `bead`, `branch`, `sha`, `title` | What the writer of the line knows; the rest is left out. |
+| `says` | Of `review`, when `sm ship` opened the pull request: the first sentence of its description (see `items[]`). |
 | `folder` | The worktree the work is in, only one that is on this disk; for any other folder `outside a worktree`, never its name. |
 | `version`, `plugin`, `tagged`, `holds` | Of a version: what it holds, as numbers of pull requests, from git at the cut. Empty: nothing. Left out: git could not say it; a later line can. |
 | `members`, `titles` | Of a combined pull request: those it stands for. |
@@ -66,7 +67,10 @@ Fields may be added. None changes its meaning; a change that breaks a reader get
   `oldest_minutes`, `median_minutes` (the usual time there, of what left in the window), `median_before` (the same over the seven days
   before) and `left`. A time counts only when both ends are known.
 - `items[]`, at most 200: `key` (stays the same while the change travels), `title`, `station`, `since`, `trail[]` of `{station, at}`, oldest
-  first; the last entry is the present station with the time of `since`. Also `kind`, `priority`, `repo`, `stuck` (why it is held up), `bead`,
+  first; the last entry is the present station with the time of `since`. `says` is what the change does in a person's words, at most 140
+  characters: the first sentence of the pull request's description as `sm ship` published it, without Markdown and without lines that only
+  name other pull requests; else the title of an issue the owner asked for himself. It is left out when there is neither, and when the
+  sentence names an address, a login, a link, a path, a commit or code. No request to GitHub is made for it. Also `kind`, `priority`, `repo`, `stuck` (why it is held up), `bead`,
   `branch`, `pr`, `sha`, `version`, `worker` (a key of `workers[]`) and `asked_by`.
 - `workers[]`: `key`, `kind` (`agent`, `machine`, `vm`, `loop`), `title`, `state` (`busy`, `idle`, `off`), `doing` (the key of a change), `place`,
   `since`, `note`, and for a machine `places`, the virtual machines it can run now.

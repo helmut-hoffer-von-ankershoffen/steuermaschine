@@ -33,6 +33,7 @@ class Stop(Model):
 class Item(Model):
     key: str
     title: str
+    says: str | None = Field(default=None, description="What it does, in a person's words; None: nobody wrote it down.")
     kind: Literal["bug", "feature", "chore", "release"] | None = None
     priority: int | None = None
     repo: Literal["core", "plugins", "sm", "apple", "management"] | None = None
