@@ -76,6 +76,11 @@ def tests_counts(steps: list[Any]) -> dict[str, int]:
     return {"tests_ran": int(data["tests_ran"]), "tests_selected": int(data["tests_selected"])} if data else {}
 
 
+def tests_left_out(steps: list[Any]) -> dict[str, list[str]]:
+    """The selected test files that did not fit the time, every one by name: the receipt keeps them, the lines above only the first."""
+    return next(({"tests_left_out": list(s.data["left_out"])} for s in steps if s.name == "tests" and s.data.get("left_out")), {})
+
+
 class HeadCheck(PreflightReport):
     """The cheap checks of one head. `receipt` is True when this commit now has its check receipt."""
 
@@ -504,7 +509,8 @@ def push_check(rt: Any, wt: Path, base: str, local: bool) -> PushCheck:
     "that needs a git identity fails here, not in CI.\n"
     "Which test belongs to which path is never listed here: Core's selector, hook and standards list at the commit say it.\n"
     "The head is compared with its merge-base with the base. When the selector selects the full set, Core's\n"
-    "scripts/related_tests.py narrows the unit tests; when it says everything too, the whole unit suite is left to PR CI (a\n"
+    "scripts/related_tests.py names the unit and integration tests closest to the change, and what they do not cover; when it\n"
+    "cannot, the whole unit suite is left to PR CI (a\n"
     "warning says so; --allow-full, the coordinator's call, runs it here through the heavy lane); when it fails, the run fails.\n"
     "Everything here is fast: each command runs in a fast slot of the run lock (one per check slot of the machine, never exclusive)\n"
     "and is stopped after 150 s. Selected integration files run in small batches. PR CI runs the whole suites.\n"
@@ -519,7 +525,8 @@ def push_check(rt: Any, wt: Path, base: str, local: bool) -> PushCheck:
     "lock, and that queue counts against the 540 s, not against the budget (--no-wait: no waiting at all). Then, a\n"
     "or once the 120 s wall budget of the whole run (600 s when the load is over the number of cores) spent with nothing\n"
     "failed: exit 75, never READY, never a receipt: run the same command again. A failure found before the budget ended still\n"
-    "fails (exit 1). Only a selection of more than 40 test files (and a change nothing narrows) is left to CI: the receipt then\n"
+    "fails (exit 1). The selected tests run closest first, as many as take 5 minutes by Core's recorded costs, on top of that\n"
+    "budget. What does not fit (and a change nothing narrows) is left to CI: the receipt then names every file left out and\n"
     "stores deferred: true and ci_must_run, and `sm check`, `sm ship` and `sm review verdict --approve` print \"deferred to CI: ...\".\n"
     "A type check stopped at its own limit (124) or without a slot (75) still fails.\n"
     "The hook's whole-suite Vitest step (no test file named) runs in the heavy lane, alone under the load bars, never in a fast slot.\n"
@@ -774,7 +781,7 @@ def settle(rt: Any, report: HeadCheck, ref: str, default: str, reason: str) -> H
         state = verdicts.record_check(providers.store, report.head, {"worktree": report.worktree, "branch": report.branch, "base": report.base, "at": providers.clock.now(),
                                                                      "command": report.command, "deferred": bool(report.ci_must_run), "ci_must_run": list(report.ci_must_run),
                                                                      **({"rerun_flaky": reason} if reason else {}), "requires_full_pr": report.requires_full_pr,
-                                                                     **(hosted(report) if report.host else {}), **tests_counts(report.steps),
+                                                                     **(hosted(report) if report.host else {}), **tests_counts(report.steps), **tests_left_out(report.steps),
                                                                      **({"taken_over": report.taken_over, "since": report.since} if report.taken_over else {}),
                                                                      "checks": [{"name": s.name, "status": s.status, "detail": s.detail} for s in report.steps]})
         report.receipt = state in ("written", "kept")
