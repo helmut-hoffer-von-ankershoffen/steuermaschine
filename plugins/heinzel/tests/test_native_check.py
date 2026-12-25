@@ -595,24 +595,58 @@ def many_tests(core, count, owned=True):  # noqa: F811
     return checkout(core, **{"scripts/affected.py": selector}).on("git diff --name-only", "src/heinzel/x.py")
 
 
-def test_a_selection_over_40_test_files_runs_the_owning_tests_and_defers_the_rest_to_ci(core, rt):  # noqa: F811
-    for n in range(41):
-        (core / "tests/unit" / f"t{n}_test.py").parent.mkdir(parents=True, exist_ok=True)
-        (core / "tests/unit" / f"t{n}_test.py").write_text("")
+def costing(core, seconds, files):  # noqa: F811
+    """FILES in the checkout, and Core's table that says what each of them costs."""
+    for path in files:
+        (core / path).parent.mkdir(parents=True, exist_ok=True)
+        (core / path).write_text("")
+    rows = "".join(f'"{path.removeprefix("tests/")}" = {seconds}\n' for path in files)
+    (core / "tests/unit/lane_costs.toml").write_text(f"[linux]\n{rows}")
+
+
+def test_a_selection_over_five_minutes_runs_the_closest_tests_and_names_the_rest(core, rt):  # noqa: F811
+    files = ["tests/unit/x_test.py", *(f"tests/unit/t{n}_test.py" for n in range(1, 41))]
     machine = many_tests(core, 41)
+    costing(core, 100, files)
+    (core / "scripts/related_tests.py").write_text("")
+    machine.on("related_tests.py --closest", "\n".join([files[0], *reversed(files[1:]), "not covered: every end-to-end test"]))
     runtime = rt(machine)
     done = invoke(runtime, ["--format", "json", "check", str(core)])
     found = report(done)
     assert done.exit_code == 0 and found.ready and found.receipt, done
-    assert found.ci_must_run == ["40 of 41 selected test files"] and "deferred to CI: 40 of 41 selected test files" in found.receipt_note
-    assert step(found, "tests").status == "WARN" and "1 of 41 selected test file(s) ran, 40 deferred to PR CI (over 40)" in step(found, "tests").detail
-    ran = [call for call in machine.ran("pytest")]
-    assert any("tests/unit/x_test.py" in call[0] for call in ran) and not [call for call in ran if "tests/unit/t1_test.py" in call[0]]  # the owner ran, the rest did not
+    here, left = [files[0], *files[:-12:-1]], [*reversed(files[1:-11])]  # 12 files of 100 s are 5 minutes on 4 workers
+    ran = [word for argv, _, _ in machine.ran("python -m pytest") for word in argv if word in files]
+    assert ran == here and all("-n 4" in " ".join(argv) for argv, _, _ in machine.ran("python -m pytest") if here[0] in argv)
+    said = f"29 of 41 selected test files, the least related, about 12 min ({', '.join(left[:3])} and 26 more)"
+    assert found.ci_must_run == [said] and f"deferred to CI: {said}" in found.receipt_note and not found.requires_full_pr
+    assert step(found, "tests").status == "WARN" and "12 of 41 selected test file(s) ran, 29 deferred to PR CI (over 5 min)" in step(found, "tests").detail
     assert machine.ran("ruff") and machine.ran("mypy")  # the cheap checks of the change still did
     receipt = runtime.providers.store.get_receipt(verdicts.CHECKS, HEAD)
-    assert receipt["deferred"] is True and receipt["ci_must_run"] == ["40 of 41 selected test files"] and (receipt["tests_ran"], receipt["tests_selected"]) == (1, 41)
+    assert receipt["deferred"] is True and receipt["ci_must_run"] == [said] and receipt["tests_left_out"] == left
+    assert (receipt["tests_ran"], receipt["tests_selected"]) == (12, 41)
     stored, _ = verdicts.check_receipt(runtime.providers.store, HEAD)
-    assert verdicts.deferred_note(stored) == "1 of 41 test files ran locally; 40 deferred to PR CI (required check)"
+    assert verdicts.deferred_note(stored) == "12 of 41 test files ran locally; 29 deferred to PR CI (required check)"
+
+
+def test_many_cheap_tests_all_run_here(core, rt):  # noqa: F811
+    """The old limit was 40 files, whatever they took."""
+    files = ["tests/unit/x_test.py", *(f"tests/unit/t{n}_test.py" for n in range(1, 90))]
+    machine = many_tests(core, 90)
+    costing(core, 0.5, files)
+    runtime = rt(machine)
+    found = report(invoke(runtime, ["--format", "json", "check", str(core)]))
+    assert found.ready and found.ci_must_run == [] and step(found, "tests").detail.startswith("90 selected test file(s)")
+    batches = [[word for word in argv if word in files] for argv, _, _ in machine.ran("python -m pytest")]
+    assert [len(batch) for batch in batches if batch] == [40, 40, 10]
+
+
+def test_a_selected_test_that_ran_among_the_standards_does_not_run_again(core, rt):  # noqa: F811
+    (core / "scripts").mkdir(parents=True, exist_ok=True)
+    (core / "scripts/preflight_standards.txt").write_text("tests/unit/x_test.py\n")
+    machine = checkout(core).on("git diff --name-only", "src/heinzel/x.py")
+    found = report(invoke(rt(machine), ["--format", "json", "check", str(core)]))
+    assert found.ready and "1 selected test file(s), 1 of them among the standards tests" in step(found, "tests").detail
+    assert len([argv for argv, _, _ in machine.ran("python -m pytest") if "tests/unit/x_test.py" in argv]) == 1
 
 
 @pytest.mark.parametrize("count", [1, 41])
@@ -634,11 +668,9 @@ def test_changed_test_fallback_runs_only_conventional_unit_files(core, rt, count
 
 
 @pytest.mark.parametrize("outside", [False, True])
-def test_a_selection_over_40_test_files_that_no_test_owns_is_exit_75_and_writes_no_receipt(core, rt, outside):  # noqa: F811
-    for n in range(41):
-        (core / "tests/unit" / f"t{n}_test.py").parent.mkdir(parents=True, exist_ok=True)
-        (core / "tests/unit" / f"t{n}_test.py").write_text("")
+def test_a_selection_over_five_minutes_that_no_test_owns_is_exit_75_and_writes_no_receipt(core, rt, outside):  # noqa: F811
     machine = many_tests(core, 41, owned=False)
+    costing(core, 100, [f"tests/unit/t{n}_test.py" for n in range(41)])
     if outside:
         target = core.parent / "outside_test.py"
         target.write_text("")
@@ -653,13 +685,23 @@ def test_a_selection_over_40_test_files_that_no_test_owns_is_exit_75_and_writes_
                 if any(word.startswith("tests/unit/t") or word == "tests/unit/changed_test.py" for word in call[0])]
 
 
+def test_a_full_selection_without_a_test_of_the_change_itself_needs_the_full_ci(core, rt):  # noqa: F811
+    """Where the selector says "everything", sm ran nothing before: now the closest tests run and the full CI is demanded."""
+    files = [f"tests/unit/t{n}_test.py" for n in range(41)]
+    machine = checkout(core, **{"scripts/related_tests.py": ""}).on("git diff --name-only", "pyproject.toml\nsrc/heinzel/x.py")
+    costing(core, 100, files)
+    machine.on("related_tests.py --closest", "\n".join([*files, "not covered: every end-to-end test"]))
+    runtime = rt(machine)
+    found = report(invoke(runtime, ["--format", "json", "check", str(core)]))
+    assert found.ready and found.requires_full_pr and "12 of 41 selected test file(s) ran" in step(found, "tests").detail
+    assert runtime.providers.store.get_receipt(verdicts.CHECKS, HEAD)["requires_full_pr"]
+
+
 @pytest.mark.parametrize("fallback", ["changed", "named", "both"])
 def test_wide_selection_runs_local_fallback_and_requires_full_ci(core, rt, tmp_path, fallback):  # noqa: F811
     files = [f"tests/unit/t{n}_test.py" for n in range(256)]
-    (core / "tests/unit").mkdir(parents=True, exist_ok=True)
-    for path in files:
-        (core / path).write_text("")
     machine = many_tests(core, 256, owned=False)
+    costing(core, 1300, files)  # nothing fits the time but what runs in any case
     args = ["--format", "json", "check", "--extended", str(core)]
     expected = set()
     if fallback in {"changed", "both"}:
@@ -681,7 +723,8 @@ def test_wide_selection_runs_local_fallback_and_requires_full_ci(core, rt, tmp_p
     assert {file for argv, _, _ in machine.ran("pytest") for file in files if file in argv} == expected
     receipt = runtime.providers.store.get_receipt(verdicts.CHECKS, HEAD)
     assert receipt["deferred"] and receipt["requires_full_pr"]
-    assert receipt["ci_must_run"] == [f"{256 - len(expected)} of 256 selected test files"]
+    assert receipt["ci_must_run"][0].startswith(f"{256 - len(expected)} of 256 selected test files, the least related, about ")
+    assert set(receipt["tests_left_out"]) == {*files} - expected
     assert (receipt["tests_ran"], receipt["tests_selected"]) == (len(expected), 256)
 
 
@@ -689,25 +732,23 @@ def test_wide_selection_with_only_a_locked_fallback_still_waits(core, rt):  # no
     locked = "tests/unit/heads/desktop_installation_test.py"
     (core / locked).parent.mkdir(parents=True, exist_ok=True)
     (core / locked).write_text("")
-    for n in range(41):
-        (core / f"tests/unit/t{n}_test.py").write_text("")
     machine = many_tests(core, 41, owned=False).on("git diff --name-only", f"src/heinzel/x.py\n{locked}")
+    costing(core, 1300, [f"tests/unit/t{n}_test.py" for n in range(41)])
     runtime = rt(machine)
     done = invoke(runtime, ["--format", "json", "check", str(core)])
-    assert done.exit_code == 75 and "run lock refused every retained test file" in done.stdout, done
+    assert done.exit_code == 75 and "the run lock refused every selected test file that fits the time" in done.stdout, done
     assert runtime.providers.store.get_receipt(verdicts.CHECKS, HEAD) is None
     assert all(locked not in argv for argv, _, _ in machine.ran("pytest"))
 
 
 def test_a_test_that_imports_the_changed_module_owns_it(core, rt):  # noqa: F811
-    for n in range(41):
-        (core / "tests/unit" / f"t{n}_test.py").parent.mkdir(parents=True, exist_ok=True)
-        (core / "tests/unit" / f"t{n}_test.py").write_text("")
-    (core / "tests/unit/t7_test.py").write_text("from heinzel.x import X\n")
+    """It runs, although 30 others stand before it and only 12 fit: this Core cannot say which test is the closest."""
     machine = many_tests(core, 41, owned=False)
+    costing(core, 100, [f"tests/unit/t{n}_test.py" for n in range(41)])
+    (core / "tests/unit/t30_test.py").write_text("from heinzel.x import X\n")
     found = report(invoke(rt(machine), ["--format", "json", "check", str(core)]))
-    assert found.ready and found.ci_must_run == ["40 of 41 selected test files"]
-    assert any("tests/unit/t7_test.py" in call[0] for call in machine.ran("pytest"))
+    assert found.ready and not found.requires_full_pr and found.ci_must_run[0].startswith("29 of 41 selected test files")
+    assert any("tests/unit/t30_test.py" in call[0] for call in machine.ran("pytest"))
 
 
 def test_package_initializer_ownership_is_exact_and_keeps_explicit_and_changed_tests(core):  # noqa: F811
@@ -745,11 +786,10 @@ def test_package_initializer_ownership_is_exact_and_keeps_explicit_and_changed_t
 
 
 def test_a_package_initializer_without_an_exact_local_owner_still_fails_closed(core, rt):  # noqa: F811
-    for n in range(41):
-        test = core / "tests/unit" / f"t{n}_test.py"
-        test.parent.mkdir(parents=True, exist_ok=True)
-        test.write_text("from heinzel.package.child import Value\n")
     machine = many_tests(core, 41, owned=False).on("git diff --name-only", "src/heinzel/package/__init__.py")
+    costing(core, 100, [f"tests/unit/t{n}_test.py" for n in range(41)])
+    for n in range(41):
+        (core / "tests/unit" / f"t{n}_test.py").write_text("from heinzel.package.child import Value\n")
     runtime = rt(machine)
     done = invoke(runtime, ["--format", "json", "check", str(core)])
     assert done.exit_code == 75 and "no test owns a changed module" in done.stdout + done.stderr
@@ -770,12 +810,11 @@ def test_a_150_file_mechanical_change_is_checked_cheaply_and_ships_without_a_fai
     for path in paths:
         (core / path).parent.mkdir(parents=True, exist_ok=True)
         (core / path).write_text("X = 1\n")
-    for n in range(41):
-        (core / "tests/unit" / f"t{n}_test.py").write_text("")
     paths.append("src/heinzel/x.py")  # the one module whose test (x_test.py) is among the selected files
     machine = many_tests(core, 41).on("git diff --name-only", "\n".join(paths)).on("git ls-files", "\n".join(paths))
+    costing(core, 1200, ["tests/unit/x_test.py", *(f"tests/unit/t{n}_test.py" for n in range(1, 41))])  # one of them is five minutes
     found = report(invoke(rt(machine), ["--format", "json", "check", str(core)]))
-    assert found.ready and found.changed == 151 and found.ci_must_run == ["40 of 41 selected test files"]
+    assert found.ready and found.changed == 151 and found.ci_must_run[0].startswith("40 of 41 selected test files")
 
 
 def test_a_budget_spent_between_steps_exits_75_and_is_never_ready(core, rt):  # noqa: F811
@@ -1151,6 +1190,19 @@ def test_a_failing_import_graph_fails_the_run_instead_of_passing_for_everything(
         found = report(invoke(runtime, ["--format", "json", "check", str(core), "--allow-full"]))
         assert not found.ready and [f.step for f in found.failures] == ["tests"] and why in found.failures[0].message, answer
         assert not machine.ran("unit and not perf") and runtime.providers.store.get_receipt(verdicts.CHECKS, HEAD) is None
+
+
+def test_a_full_selection_runs_the_closest_unit_and_integration_tests_and_says_what_they_miss(core, rt):  # noqa: F811
+    near = ["tests/unit/x_test.py", "tests/integration/y_test.py"]
+    missed = "3 changed file(s) that no test names (apple/ 3); every end-to-end test"
+    machine = checkout(core, **{near[1]: "", "scripts/related_tests.py": ""}).on("git diff --name-only", "pyproject.toml\nsrc/heinzel/x.py\napple/a.swift")
+    machine.on("related_tests.py --closest", "\n".join([*near, f"not covered: {missed}"]))
+    runtime = rt(machine)
+    found = report(invoke(runtime, ["--format", "json", "check", str(core)]))
+    assert found.ready and [any(path in argv for argv, _, _ in machine.ran("python -m pytest")) for path in near] == [True, True]
+    assert f"what no selected test covers: {missed}" in found.ci_must_run and "the whole unit suite" not in found.ci_must_run
+    (asked, _, _), = machine.ran("related_tests.py")
+    assert asked[-3:] == ["apple/a.swift", "pyproject.toml", "src/heinzel/x.py"] or set(asked[-3:]) == {"apple/a.swift", "pyproject.toml", "src/heinzel/x.py"}
 
 
 def test_a_full_selection_the_import_graph_narrows_runs_those_tests_and_the_ones_of_sel(core, rt, tmp_path):  # noqa: F811
@@ -1545,12 +1597,14 @@ def test_selected_integration_batches_keep_every_file_under_the_same_limits(core
             runtime.providers.clock.t += 150
             return Result(124, "", "pytest stopped at its time limit")
         if outcome == "wall-budget":
-            runtime.providers.clock.t += 120
+            runtime.providers.clock.t += spent
         if route != "automatic":
             return pytest_report(core, "".join(f'<testcase file="{path}"/>' for path in batch))(argv)
         return "pytest passed"
 
-    machine.on("pytest -q -n 2 -p no:cacheprovider", run_batch)
+    # The chosen tests bring their own time: 6 commands, and 13 integration files at 60 worker-seconds each, with 8 others.
+    spent, wall = (120, 600) if route == "exact" else (200, 864)
+    machine.on("pytest -q -n 2 -p no:cacheprovider", run_batch).on("pytest -q -n 4 -p no:cacheprovider", run_batch)
     done = invoke(runtime, args)
     ran = [path for batch in batches for path in batch]
     assert ran == [*unit, *integration][:len(ran)]
@@ -1563,7 +1617,7 @@ def test_selected_integration_batches_keep_every_file_under_the_same_limits(core
         assert len(batches) == unit_batches + 5
         assert step(found, "tests").data["tests"] == files
     elif outcome == "wall-budget":
-        assert done.exit_code == 75 and "local budget of 600 s is spent" in json.loads(done.stdout)["error"]
+        assert done.exit_code == 75 and f"local budget of {wall} s is spent" in json.loads(done.stdout)["error"]
         assert len(batches) == 5 and not receipt
     else:
         assert done.exit_code == 1 and "exit 124" in report(done).failures[0].message

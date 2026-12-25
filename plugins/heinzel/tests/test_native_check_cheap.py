@@ -140,6 +140,24 @@ def test_plan_takes_the_selectors_tests_or_narrows_a_full_selection_with_the_hoo
     assert p.pytest == [] and "only web inputs changed" in p.narrowed and not [line for line in calls if "related_tests" in line]
 
 
+def test_a_full_selection_takes_cores_closest_tests_and_what_they_leave_out(tmp_path):
+    full, changed = {"full": True, "pytest": ["ALL"], "vitest": ["ALL"]}, ["apple/a.swift", "src/heinzel/x.py", "web/src/a.ts"]
+    (tmp_path / "scripts").mkdir()
+    (tmp_path / "scripts/related_tests.py").write_text("")
+    near = "tests/unit/x_test.py\ntests/integration/y_test.py\nnot covered: every end-to-end test\n"
+    c, calls = context(tmp_path, {"related_tests.py --closest": (0, near)}, changed)
+    p = cheap.plan(c, full, [])
+    assert (p.pytest, p.ordered, p.not_covered) == (["tests/unit/x_test.py", "tests/integration/y_test.py"], True, "every end-to-end test")
+    assert "names the 2 test file(s) closest to the change" in p.narrowed
+    asked = [line for line in calls if "related_tests" in line]
+    assert len(asked) == 1 and asked[0].endswith("--closest " + " ".join(changed))  # every changed file, the unmappable ones too
+    # a broken script is no short answer: the older question is asked, and its failure is an error
+    for broken in ((3, ""), (0, "tests/unit/x_test.py\n"), (0, "odd line\nnot covered: nothing\n")):
+        c, _ = context(tmp_path, {"related_tests.py": broken}, changed)
+        p = cheap.plan(c, full, [])
+        assert not p.ordered and p.not_covered == "" and (p.error or p.pytest == ["tests/unit/x_test.py"]), broken
+
+
 @pytest.mark.parametrize("picked", [["ALL"], ["web/src/b.test.ts"]])
 def test_named_vitest_files_leave_the_whole_suite_to_ci_only_when_selected(tmp_path, monkeypatch, picked):
     wanted = "web/src/a.test.ts"

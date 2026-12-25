@@ -7,19 +7,18 @@ step takes longer without a fault of its own. On 25 December 2026 61 commands we
 
 If the wall budget expires before a step starts or stops a command, the remaining steps do not run. The check
 exits 75 and writes no receipt unless a previous step failed, in which case it reports failure. A command that hits
-its own limit (124) or cannot get a slot (75) fails (sm #57, #59). A complete check can reach READY while leaving a
-large test selection (more than `MAX_TEST_FILES`) to PR CI.
+its own limit (124) or cannot get a slot (75) fails (sm #57, #59). The selected tests bring their own time with them
+(`allow`), at most five minutes by their recorded costs; a complete check can reach READY while leaving the rest of a
+large selection to PR CI (`closest.py`).
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
-from typing import Any
 
 BUDGET_SECONDS = 120.0  # about 60 of them are the repository's own rules, at a load of 33 on 18 cores
 EXTENDED_SECONDS = 600.0
-MAX_TEST_FILES = 40
 TIMED_OUT = 124
 
 
@@ -41,22 +40,27 @@ class Budget:
     busy: Callable[[], str] = lambda: ""  # what loads the machine now, in words; '' when nothing does
     say: Callable[[str], None] = lambda _text: None
     started: float = field(init=False)
+    tests: float = 0.0  # the time of the selected tests, on top
 
     def __post_init__(self) -> None:
         self.started = self.clock()
 
     def left(self) -> float:
-        return self.seconds - (self.clock() - self.started)
+        return self.seconds + self.tests - (self.clock() - self.started)
 
     def credit(self, seconds: float) -> None:
         """Time that does not count: a command queued in the run lock."""
         self.started += seconds
 
+    def allow(self, seconds: float) -> None:
+        """Time for the selected tests, known only once they are chosen."""
+        self.tests = seconds
+
     def spent(self) -> bool:
         return self.left() <= 0
 
     def reason(self) -> str:
-        return f"the local budget of {self.seconds:g} s is spent" + (f" ({self.note})" if self.note else "")
+        return f"the local budget of {self.seconds + self.tests:.0f} s is spent" + (f" ({self.note})" if self.note else "")
 
     def ensure(self) -> None:
         """Before each step and command. On a loaded machine the run goes on with the extended time, and says so once."""
@@ -85,7 +89,3 @@ def gated(budget: Budget, make: Callable[[int], Callable[..., tuple[int, str]]],
 
     return run
 
-
-def too_many(files: Sequence[Any]) -> str:
-    """Why a selection of test files is left to CI, or an empty string."""
-    return f"{len(files)} test files are selected, over the local limit of {MAX_TEST_FILES}" if len(files) > MAX_TEST_FILES else ""
