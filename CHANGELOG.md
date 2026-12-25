@@ -19,6 +19,9 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
 - `sm flow --history` shows how those numbers went: for each day of the last 7, 30 or up to 90 days, or with `--days 1` for each hour. The
   last value is always the one `sm flow` shows, by the same functions. A day nobody recorded is a gap, never a zero. How many agents and
   virtual machines were at work is noted from now on. Each measure also says how many changes or checks it is made of (`cases`).
+- `sm flow` ties a helper to the change it works on. Each command of a helper starts in the folder of its session again, so `sm flow` put
+  many helpers there, on no change at all. Now a helper stays for up to an hour in the worktree a command of it named; a look at main, at
+  a scratch folder or at a file of another worktree does not move it.
 - `sm status --runners` says how much memory a Mac has when it starts no further virtual machine for want of it: "available memory
   6246 MB (floor 8192 MB)". Until now only the floor stood there.
 - `sm status --runners --format json` lists the jobs that wait for one of our own runners as `jobs_waiting`, the oldest first, in the
