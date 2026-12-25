@@ -1031,6 +1031,18 @@ def sm_pr(gh, worktree, monkeypatch):
     return script
 
 
+@pytest.mark.parametrize("adopted", [False, True])
+def test_ship_notes_what_the_change_does_only_from_the_text_it_published(rt, sm_pr, worktree, adopted):
+    """The first sentence of the description goes into the flow record; that of an open pull request is not checked yet at that point."""
+    from steuermaschine_heinzel.native.flow_lib import record
+
+    worktree.write_text("## What\n\nThe draft of a mail stays when hz restarts. It was lost.\n")
+    out = invoke(rt, sm_pr(adopted=adopted, body="Somebody else wrote this by hand."))
+    assert out.exit_code == 0, out
+    [line] = [row for row in record.lines() if row["step"] == "review"]
+    assert line["pr"] == 801 and line.get("says") == (None if adopted else "The draft of a mail stays when hz restarts")
+
+
 def held_records(rt):
     return rt.providers.store.load("direct-merge", "held") or {}
 

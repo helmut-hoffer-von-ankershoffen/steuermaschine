@@ -199,8 +199,9 @@ class Picture:
 
     def _item(self, c: Change, worker: str | None) -> model.Item:
         title = c.title or (f"Pull request {c.pr}" if c.pr else c.branch or c.key)
+        says = c.says or (words.said(c.title) if c.asked_by == "owner" else "")  # the title of what the owner asked for is in his own words
         return model.Item(
-            key=c.key, title=title[:400], kind=cast(Any, c.kind), priority=c.priority, repo=cast(Any, c.repo if c.repo in names.SHOWN else None),
+            key=c.key, title=title[:400], says=says or None, kind=cast(Any, c.kind), priority=c.priority, repo=cast(Any, c.repo if c.repo in names.SHOWN else None),
             station=cast(Any, c.station), since=stamp(c.since), stuck=self.stuck(c), bead=c.bead or None, branch=c.branch[:120] or None, pr=c.pr,
             sha=c.sha if re.fullmatch(r"[0-9a-f]{7,64}", c.sha) else None, version=c.version or None, worker=worker, asked_by=cast(Any, c.asked_by),
             trail=[model.Stop(station=cast(Any, name), at=stamp(at)) for name, at in c.trail])

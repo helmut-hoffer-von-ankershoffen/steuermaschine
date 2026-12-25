@@ -10,7 +10,7 @@ from coord_kit import app_runtime
 from flow_kit import MIN, NOW, ago, core, iso, line
 
 from steuermaschine.testing import FakeCommands, invoke
-from steuermaschine_heinzel.native.flow_lib import changes, facts, model, picture, record
+from steuermaschine_heinzel.native.flow_lib import changes, facts, model, picture, record, words
 
 IDS = ["asked", "building", "review", "checks", "queue", "main", "candidate", "released"]
 UNITS = {"lead_time": "min", "ask_to_candidate": "min", "candidates_per_hour": "per hour", "first_try_green": "share", "reruns_per_merge": "per merge",
@@ -207,6 +207,41 @@ def test_a_merge_said_twice_is_one_merge():
 def test_the_members_of_a_combined_pull_request_have_their_own_titles():
     answer = draw([core(5, "main", 8, title="fix: combine of 2 queued changes: #3, #4", members=[3, 4], titles={"3": "docs: a word"})])
     assert {(i.pr, i.title, i.kind) for i in answer.items} == {(3, "a word", "chore"), (4, "Pull request 4", None)}
+
+
+@pytest.mark.parametrize(("description", "says"), [
+    ("Updates arrive by themselves, tested on\nempty Macs. The owner had to press twice.\n\n## Checks\n- 12 tests", "Updates arrive by themselves, tested on empty Macs"),
+    ("## What\n\n<!-- fill in\nthis -->\n![a card](card.png)\n\n- **Mail** says [who wrote](https://example.org/a), and `when`.\n- More", "Mail says who wrote, and when"),
+    ("Combines #3 fix: a word\nIntegrates #4\nfeat(web): a door that opens\nBead abc12.\nCloses #7\n\nA door opens at the first press.", "A door opens at the first press"),
+    ("This does two things:\n\n1. The clock goes on after sleep, in version 1.2.3 too! And more", "The clock goes on after sleep, in version 1.2.3 too!"),
+    ("```\nmake everything ready\n```\n| a | table |\n> somebody said this before\n- [x] tests are written\nDone.", ""),
+    ("", ""), ("Bead heinzel-management-abc12.\n", ""),
+    ("Fixes the clock of a Mac that slept", "Fixes the clock of a Mac that slept"),  # a sentence, not `Fixes #7`
+    ("The 2 of 3 parts are ready, and/or later more e.g. in spring", "The 2 of 3 parts are ready, and/or later more e.g. in spring"),
+])
+def test_what_a_change_does_is_the_first_sentence_of_its_description(description, says):
+    assert words.said(description) == says
+
+
+@pytest.mark.parametrize("private", ["mail mira@example.org now", "thanks to @mira for it", "see https://example.org for it", "reads ~/notes at the start", "reads /etc/hosts first", "moves src/web/app",
+                                     "changes clock.py a little", "goes back to 1a2b3c4d5e at once", "asks 192.0.2.7 every minute", "ends `stop_the_clock` early", "takes `--quiet` as well", "runs with NAME=clock"])
+def test_a_sentence_with_an_address_a_path_a_commit_or_code_is_left_out(private):
+    assert words.said(f"The program {private}. It is faster.") == ""
+
+
+def test_a_long_sentence_ends_at_a_word():
+    said = words.said("The clock goes on " + "and on " * 40 + "for ever.")
+    assert len(said) <= 140 and said.endswith("and on…")
+
+
+def test_a_change_says_what_it_does_from_its_description_or_from_what_the_owner_wrote():
+    lines = [core(1, "review", 9, title="fix: a clock", says="The clock goes on after sleep"), core(1, "checks", 8), core(2, "review", 9, title="fix: a map"),
+             core(3, "review", 7, bead="own11", title="fix: tick", says="The clock ticks again"), core(3, "review", 6, bead="own11", title="fix: tick")]
+    issues = [flow_kit.issue("own11", "Make the clock tick", 20, metadata={"via": "owner"}), flow_kit.issue("own22", "Make the map open in front", 20, metadata={"via": "owner"}),
+              flow_kit.issue("own33", "Read ~/notes at the start", 20, metadata={"via": "owner"}), flow_kit.issue("agt44", "Tidy the clock of the map", 20)]
+    answer = draw(lines, issues)
+    assert {i.pr or i.bead: i.says for i in answer.items} == {1: "The clock goes on after sleep", 2: None, 3: "The clock ticks again", "own22": "Make the map open in front", "own33": None, "agt44": None}
+    assert next(i.title for i in answer.items if i.pr == 3) == "Make the clock tick"
 
 
 def test_a_combine_of_two_counts_as_two():
