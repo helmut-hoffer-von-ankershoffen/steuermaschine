@@ -15,8 +15,8 @@ A run qualifies when EVERY job of its latest attempt that did not pass, the aggr
   the repository, never a fork's branch named main). A run red only by lost runners is rerun although a release is
   active (the release waits on exactly that run); a lost runner beside a never-acquired job keeps the release guard.
   The queue log, the note, the audit line and `sm queue why` name each runner and the time.
-- on main only, as for a lost runner: a job GitHub ended itself, by the job's own time limit or a fault of GitHub's machines
-  (cut_off.py). Rerun ONCE per run, also during a release, when its log was read, shows no failure before the end and did not
+- on main only, as for a lost runner: a job that was ended from outside, by its own time limit, a fault of GitHub's machines or
+  a self-hosted machine that had to stop (cut_off.py). Rerun ONCE per run, also during a release, when its log was read, shows no failure before the end and did not
   go silent long before it; else, and when it is cut off again or Core's focused jobs would refuse a second attempt, it is
   the ALERT `main-cut-off:RUN` at once, with the job, its time, the reason and the command.
 At most LIMIT reruns per run id; each is recorded in the queue state BEFORE the request is sent, so an attempt is never
@@ -257,7 +257,9 @@ def refuse_lost(q: Any, records: dict[str, Any], record: dict[str, Any], run_id:
     refused: dict[str, Any] = {"attempt": attempt, "at": int(time.time()), "jobs": evidence}
     if cut:
         refused["alarm"] = (f"{where}main run {run_id} at {sha[:8]} is not green and nothing will change that: {reasons}, attempt {attempt}; {once}. "
-                            f"Read its log, then by hand: gh run rerun {run_id} --failed -R {repo}; for good: make the job shorter or raise its limit")
+                            f"Read its log, then by hand: gh run rerun {run_id} --failed -R {repo}; for good: "
+                            + ("look at the machine (sm self runners)" if all(cut_off.STOPPED in why for why in evidence.values() if is_cut_off(why))
+                               else "make the job shorter or raise its limit"))
     again = " again" if attempt > 1 or record.get("attempts") else ""
     record = {**record, "sha": sha, "repo": repo, "what": what, "lost_refused": refused}
     q.update(**{STATE: {**records, str(run_id): record}})

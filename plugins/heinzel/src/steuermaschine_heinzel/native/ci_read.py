@@ -31,6 +31,7 @@ from .go import world
 from .go_lib import probes
 from .queue_lib import (
     core_facts,
+    cut_off,
     known_failures,  # the registry reader of the queue slice: one copy
     runner_lost,
 )
@@ -55,6 +56,8 @@ TRAPS = {
     "runner_lost": "runner-lost is read from GitHub's annotation on a self-hosted runner, never from a missing log: a main run (also "
                    "while a release candidate holds main) gets ONE automatic rerun (sm queue why); a release/* or PR run gets none; "
                    "a second loss is never rerun: the runner host needs a look.",
+    "cut_off": "cut off is read from GitHub's annotation: no test failed as far as the job got. A main run gets ONE automatic rerun when "
+               "its log shows no failure either (sm queue why); a release/* or PR run gets none.",
     "merge_rerun": "Merge tier (Core ADR 0149): a rerun of a red PR or main run is a valid repair, and a pass after it counts. "
                    "Read the log when it fails again; release/* keeps the first-attempt rule.",
     "blocked": "BLOCKED with every check green: merge-gate and coverage-floor are attached by SHA to another check suite. "
@@ -77,7 +80,7 @@ class CiSettings(BaseModel):
 class FailedJob(Model):
     name: str
     steps: list[str] = []  # the failed steps
-    cause: str  # DOWNLOAD | BROWSER_SETUP_TIMEOUT | TEST | UNKNOWN | runner-lost | AGGREGATE (repeats the failures of the other jobs)
+    cause: str  # DOWNLOAD | BROWSER_SETUP_TIMEOUT | TEST | UNKNOWN | runner-lost | cut off | AGGREGATE (repeats the failures of the other jobs)
     source: str = ""  # the tool or subsystem, when identified
     known: str = ""  # the bead of a known-failure registry entry that matches the job
 
@@ -168,7 +171,7 @@ class FailLog(Model):
         out: list[str] = []
         for run in self.runs:
             out += [f"## run {run.run}: {', '.join(sorted(set(run.checks)))[:150] or run.workflow}  ({run.log_bytes} bytes of failed steps; all of it: sm ci faillog {run.run} --raw)"]
-            out += [*[line for line in run.log if line.startswith(runner_lost.CAUSE.upper())], f"UNKNOWN  {run.unknown}"] if run.unknown else run.log
+            out += [*[line for line in run.log if line.startswith((runner_lost.CAUSE.upper(), cut_off.CAUSE.upper()))], f"UNKNOWN  {run.unknown}"] if run.unknown else run.log
         out += [f"UNKNOWN  {u}" for u in self.unknown]
         return out + ([f"verify with: {self.next}   (hosted-only failure; do not push-and-wait for full CI)"] if self.next else [])
 
@@ -227,7 +230,8 @@ def api_reader(w: probes.World) -> runner_lost.Api:
 
 def lost_classes(w: probes.World, failed: list[dict[str, Any]], classes: dict[str, tuple[str, str | None]]) -> dict[str, tuple[str, str | None]]:
     """{job: (runner-lost, 'runner R lost at T')} for the failed jobs classed UNKNOWN whose REST job and check-run
-    annotations prove a lost self-hosted runner (runner_lost.py); a job that cannot be read stays UNKNOWN."""
+    annotations prove a lost self-hosted runner (runner_lost.py), (cut off, 'its machine stopped at T') for one that was ended
+    from outside (cut_off.py); a job that cannot be read stays UNKNOWN."""
     read = api_reader(w)
     found: dict[str, tuple[str, str | None]] = {}
     for job in failed:
@@ -235,8 +239,12 @@ def lost_classes(w: probes.World, failed: list[dict[str, Any]], classes: dict[st
         if classes.get(str(name), ("",))[0] != "UNKNOWN" or type(number) is not int:
             continue
         rest = read(f"repos/{w.repo}/actions/jobs/{number}")
-        if isinstance(rest, dict) and rest.get("id") == number and (evidence := runner_lost.job_lost(rest, w.repo, read)):
+        if not isinstance(rest, dict) or rest.get("id") != number:
+            continue
+        if evidence := runner_lost.job_lost(rest, w.repo, read):
             found[str(name)] = (runner_lost.CAUSE, evidence)
+        elif evidence := cut_off.job_cut_off(rest, w.repo, read):
+            found[str(name)] = (cut_off.CAUSE, evidence)
     return found
 
 
@@ -247,7 +255,8 @@ def lost_lines(w: probes.World, run: int | str) -> list[str]:
         return []
     failed = [j for j in info.get("jobs") or [] if isinstance(j, dict) and j.get("conclusion") == "failure"]
     found = lost_classes(w, failed, {str(j.get("name")): ("UNKNOWN", None) for j in failed})
-    return [f"{runner_lost.CAUSE.upper()}  {name}: {evidence} (GitHub: {runner_lost.MESSAGE})" for name, (_, evidence) in found.items()]
+    return [f"{why.upper()}  {name}: {evidence}" + (f" (GitHub: {runner_lost.MESSAGE})" if why == runner_lost.CAUSE else "")
+            for name, (why, evidence) in found.items()]
 
 
 def rollup_of(w: probes.World, number: int) -> tuple[list[dict[str, Any]], str]:
@@ -280,6 +289,8 @@ def decide(target: int, kind: str, runs: list[RunFailure], gates: list[str], pen
             return (f"{label}: every failed job lost its self-hosted runner ({runner_lost.CAUSE}) -> {names}",
                     f"sm queue why   (a main run is rerun once by itself; by hand on main: sm ci one rerun {target} --wait)",
                     TRAPS["runner_lost"])
+        if set(kinds) <= {runner_lost.CAUSE, cut_off.CAUSE}:
+            return (f"{label}: every failed job was ended from outside -> {names}", "sm queue why   (a main run is rerun once by itself)", TRAPS["cut_off"])
         if "UNKNOWN" in kinds:
             return f"{label}: {len(jobs)} failed job(s), cause not identified for at least one -> {names}", f"sm ci faillog {first_run.run}", TRAPS["unknown"]
         if rerun_repairs:
