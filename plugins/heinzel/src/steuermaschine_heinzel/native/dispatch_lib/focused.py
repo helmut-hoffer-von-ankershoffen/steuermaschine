@@ -101,7 +101,7 @@ def fail_log(rid, repo="", tail: int = 25, limit: int = 4) -> str:
 POLL, MAX_WAIT = 30, 45 * 60
 EXACT_RUNNER_PATH = "scripts/focused_job.py"
 EXACT_RUNNER_SHA256 = "5e8fa99a491bbe97aa4e2aac3a00fdc35962430a4a14aed25a303e4df89c68c8"
-EXACT_WORKFLOW_BLOB = "6e900a5cf0272051fef57397a7b3f9a1fd4d0e56"
+EXACT_WORKFLOW_BLOB = "5dba5eb364af11e0314e4f54813e8fe07fa52723"
 
 
 def gh(*a, ok=False, timeout=60):

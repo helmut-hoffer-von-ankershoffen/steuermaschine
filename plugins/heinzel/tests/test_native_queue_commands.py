@@ -293,6 +293,8 @@ def test_drop_removes_only_the_named_entry_keeps_every_other_key_and_says_what_i
     assert out.exit_code == 0 and out.stdout.splitlines() == [f"dropped {victim}", "not in the queue: 99999"], out
     assert after["items"] == [i for i in before["items"] if i["key"] != victim]
     assert {k: v for k, v in after.items() if k != "items"} == {k: v for k, v in before.items() if k != "items"}
+    log = statedir.path("queue.log").read_text().splitlines()
+    assert log[-1].endswith(f"taken out of the queue by hand: {victim}"), log  # a row that is gone without a line cannot be explained
 
 
 def test_two_named_state_files_are_refused_and_without_the_setting_the_environment_names_the_file(rt, tmp_path, monkeypatch):

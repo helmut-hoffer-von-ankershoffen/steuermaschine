@@ -195,6 +195,16 @@ def test_faillog_names_the_lost_runners_even_without_a_log(tmp_path):
     assert "UNKNOWN  " in out.stdout
 
 
+def test_why_names_a_job_whose_mac_had_to_stop(tmp_path):
+    row = {"annotation_level": "failure", "message": "The operation was canceled.", "path": ".github", "start_line": 887, "title": ""}
+    out = invoke(runtime(tmp_path, fake_for([row])), ["ci", "why", str(RUN)])
+    assert f"run {RUN}: every failed job was ended from outside -> " in out.stdout.splitlines()[0]
+    assert any(line.startswith("  cut off   macOS tests (its machine stopped at 2026-12-17") for line in out.stdout.splitlines())
+    assert out.stdout.splitlines()[-1] == f"TRAP     {ci_read.TRAPS['cut_off']}"
+    out = invoke(runtime(tmp_path, fake_for([row]).on("--log-failed", 404)), ["ci", "faillog", str(RUN)])
+    assert f"CUT OFF  macOS tests: its machine stopped at {LOST_AT}" in out.stdout
+
+
 def test_decide_runner_lost_only_when_every_job_is():
     lost = ci_read.FailedJob(name="macOS tests", cause="runner-lost", source="runner r lost at t")
     run = ci_read.RunFailure(run=RUN, jobs=[lost])

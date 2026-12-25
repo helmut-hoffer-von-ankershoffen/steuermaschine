@@ -505,7 +505,7 @@ def queue_add(
 @native("queue drop", writes=True, replaces=("hz-queue",), help=H(
     "Remove PRs from the merge queue.",
     "Use when a queued PR must not merge (wrong head, superseded).",
-    "removes entries from the queue's state file; the PR itself is untouched.",
+    "removes entries from the queue's state file and logs it; the PR itself is untouched (the next tick closes a batch PR).",
     "sm queue drop 795", "sm queue list"))
 @mirrored  # it runs a program that writes the working files: the subject journals follow (journal_view.py)
 def queue_drop(pr: list[str] = typer.Argument(..., metavar="PR...", help="PR numbers; `plugins 38` names a PR of another repository.")) -> QueueChanged:

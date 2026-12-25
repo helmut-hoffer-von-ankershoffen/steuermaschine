@@ -18,6 +18,7 @@ DERIVED = (  # first error of a job that only repeats the Coverage tests parts (
     "##[error]Coverage floor FAILED (not met): the Coverage job ended with ",
     "##[error]coverage-tests ended with ",
 )
+STOOD_DOWN = "##[error]Linux already refused this run: "  # a Mac job of a pull request that ended because a Linux test had failed
 NEAR = 5  # lines between the download failure and the error that ends the job
 
 
@@ -36,3 +37,8 @@ def download(log: str) -> bool:
 def derived(log: str) -> bool:
     errors = [line for line in lines_of(log) if line.startswith("##[error]")]
     return bool(errors) and errors[0].startswith(DERIVED)
+
+
+def stood_down(log: str) -> bool:
+    """The job's first error is that Linux had refused the run: it says nothing of its own. A test that failed before it does."""
+    return next((line for line in lines_of(log) if line.startswith("##[error]")), "").startswith(STOOD_DOWN)

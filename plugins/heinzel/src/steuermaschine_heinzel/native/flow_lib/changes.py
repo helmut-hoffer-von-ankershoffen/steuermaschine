@@ -48,6 +48,7 @@ class Change:
     put_off: bool = False  # its issue is deferred
     last: bool = False  # no release will ever hold it: main is its end
     release: bool = False  # it only writes the number of a version, which is shown itself
+    says: str = ""  # the first sentence of the description of its pull request
     prs: set[tuple[str, int]] = field(default_factory=set)
     events: list[tuple[float, str]] = field(default_factory=list)
     trail: list[tuple[str, float]] = field(default_factory=list)
@@ -219,6 +220,7 @@ class Collection:
         change.repo, change.pr, change.ended = *pr, None
         if sha and not (change.sha.startswith(sha) and len(sha) < len(change.sha)):
             change.sha = sha
+        change.says = str(row.get("says") or change.says)
         change.release = change.release or RELEASE.match(str(row.get("title"))) is not None
         if row.get("title") and not change.bead:
             change.title = str(row["title"])

@@ -186,6 +186,64 @@ def test_a_fault_of_githubs_machines_counts_too(world, message, labels, found):
     assert bool(cut_off.cut_off(job, [row])) is found and not cut_off.cut_off(job, [row, row]) and not cut_off.cut_off(job, None)
 
 
+# ----------------------------------------------------------------------------- a Mac that has to stop (bead wrls5)
+SIGNAL = "2026-12-22T22:41:50.1000000Z ##[error]The runner has received a shutdown signal. This can happen when the runner service is stopped, or a manually started runner is canceled."
+
+
+@pytest.fixture
+def stopped(world):
+    """The recorded run, as GitHub shows one whose runner was told to stop: `failure`, the running step `cancelled`, one row."""
+    world.run["conclusion"] = "failure"
+    world.job.update(conclusion="failure", labels=["self-hosted", "heinzel-mac-ci"], runner_name="ghr-air-1-20261222-233000")
+    del world.annotations[str(JOB)][0]
+    assert [row["message"] for row in world.annotations[str(JOB)]] == ["The operation was canceled."]
+    assert "cancelled" in [step["conclusion"] for step in world.job["steps"]]
+    world.log = progress("\n" + next(line for line in LOG.splitlines() if "##[error]" in line), "\n" + SIGNAL + "\n" + next(line for line in LOG.splitlines() if "##[error]" in line))
+    return world
+
+
+def test_a_job_whose_mac_had_to_stop_is_rerun_once_by_itself(stopped):
+    for _ in range(2):
+        unacquired.main_runs(q())
+    assert stopped.sent == [RERUN] and not alarms()
+    assert f"cut off (its machine stopped at 2026-12-22T22:41:50Z): {CELL}; requested" in stopped.notes[0]
+
+
+def cancelled_by_a_person(world):
+    world.job["conclusion"] = "cancelled"
+
+
+def on_githubs_machine(world):
+    world.job["labels"] = ["ubuntu-24.04"]
+
+
+def with_a_second_row(world):
+    world.annotations[str(JOB)].append({**world.annotations[str(JOB)][0], "message": "Process completed with exit code 1."})
+
+
+def no_step_was_running(world):
+    for step in world.job["steps"]:
+        step["conclusion"] = "success"
+
+
+@pytest.mark.parametrize("change", [cancelled_by_a_person, on_githubs_machine, with_a_second_row, no_step_was_running, a_row_the_workflow_printed,
+                                    unreadable_annotations, a_failed_step, of_a_fork, another_job_failed])
+def test_only_exactly_that_shape_is_a_stopped_mac(stopped, change):
+    change(stopped)
+    unacquired.main_runs(q())
+    assert stopped.sent == [] and not alarms() and not stopped.notes
+
+
+@pytest.mark.parametrize(("log", "why"), [
+    (LOG, "its log does not say that its runner was told to stop"),
+    (LOG.replace(THIRD, THIRD.replace("....... [", "...F... [")) + "\n" + SIGNAL, "shows a failure at 22:40:50"), ("", "its log cannot be read")])
+def test_a_stopped_mac_never_hides_a_failure(stopped, log, why):
+    stopped.log = log
+    unacquired.main_runs(q())
+    (alarm,) = alarms().values()
+    assert stopped.sent == [] and why in alarm["text"] and "look at the machine (sm self runners)" in alarm["text"], alarm
+
+
 @pytest.mark.parametrize(("text", "minutes"), [("15m0s", 15), ("1h30m0s", 90), ("0h10m30s", 10.5)])
 def test_the_limit_is_read_as_github_writes_it(world, text, minutes):
     world.annotations[str(JOB)][0]["message"] = f"The job has exceeded the maximum execution time of {text}"
