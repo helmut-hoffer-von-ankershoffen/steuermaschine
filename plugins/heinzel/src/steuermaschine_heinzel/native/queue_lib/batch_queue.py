@@ -41,9 +41,13 @@ value below 2 is off); `sm queue batch` prints what a tick would combine now and
    frees the members (an ALERT after CLOSE_TRIES ticks). Once closed unmerged, the queue attempts to cancel its exact
    active CI run. An open batch older than OPEN_SECONDS is released with an
    ALERT; RED_STOP red batches in a row stop batching until `sm queue batch --resume`.
-   Red (checks failed): the batch closes. A first-round batch of three or more is split in two halves that batch again
-   once, so the failing member is dropped in one more cycle; anything else goes alone. Main moved, behind or conflicted:
-   it closes and its members batch again. Any other refusal: the members go alone.
+   Red (checks failed): the batch closes, and it does so as soon as one gating job names a failing test, while other jobs
+   still run (`batch_red.early`). When every failing test file was changed by exactly one member, those members go alone
+   and the others batch again at once (`batch_red.culprits`). Otherwise a first-round batch of three or more is split in two
+   halves that batch again once, so the failing member is dropped in one more cycle; anything else goes alone. Main moved,
+   behind or conflicted: it closes and its members batch again. Any other refusal: the members go alone.
+6. A batch PR whose queue row is gone while a member still names it is closed with its branch (`settle_lost`). A branch of
+   an earlier batch that nobody names any more is freed when the next batch needs its name (`free_branch`).
 """
 
 from __future__ import annotations
@@ -55,7 +59,7 @@ from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import urlencode
 
-from . import auto_arm, bead_stamp, beside_lane, combine_notes, core_facts, hzlib, main_plan, main_tip, merge_author, wire
+from . import auto_arm, batch_red, bead_stamp, beside_lane, combine_notes, core_facts, hzlib, main_plan, main_tip, merge_author, wire
 
 BRANCH = "batch/"
 MIN_MEMBERS, MAX_MEMBERS = 2, 5
@@ -388,12 +392,26 @@ def batch_api(*args: str) -> tuple[int, Any]:
         return code, {}
 
 
+def free_branch(q: Any, branch: str) -> None:
+    """BRANCH is left from an earlier batch and none is open here: close its PR and delete it, so the next tick can form."""
+    pulls = hzlib.ghj("pr", "list", "-R", hzlib.CORE, "--head", branch, "--state", "open", "--json", "number,headRefOid", default=None)
+    if not isinstance(pulls, list):
+        return  # it cannot be read: nothing is touched, the next tick asks again
+    for pull in pulls:
+        close_batch(q, str(pull["number"]), branch, "it is not in the queue any more; its members batch again", expected_head=str(pull.get("headRefOid") or ""))
+    if not pulls:
+        batch_api("-X", "DELETE", f"repos/{hzlib.CORE}/git/refs/heads/{branch}")
+        q.log(f"batch: the branch {branch} of an earlier batch had no open PR: deleted")
+
+
 def assemble_batch(q: Any, members: list[dict[str, Any]], base: str) -> tuple[str, str, list[dict[str, Any]]]:
     """(branch, head, members in) of a new batch branch from BASE with each member's guarded head merged by GitHub."""
     branch = f"{BRANCH}{base[:8]}-" + "-".join(m["pr"] for m in members)
-    code, _ = batch_api("-X", "POST", f"repos/{hzlib.CORE}/git/refs", "-f", f"ref=refs/heads/{branch}", "-f", f"sha={base}")
+    code, said = batch_api("-X", "POST", f"repos/{hzlib.CORE}/git/refs", "-f", f"ref=refs/heads/{branch}", "-f", f"sha={base}")
     if code:
         q.log(f"batch: the branch {branch} cannot be created")
+        if isinstance(said, dict) and "already exists" in str(said.get("message")):
+            free_branch(q, branch)
         return branch, "", []
     head, went = base, []
     for member in members:
@@ -689,12 +707,18 @@ def finish_batch(q: Any, batch: dict[str, Any]) -> None:
     q.log(f"batch #{batch['pr']}: merged at {sha[:8]}: {', '.join('#' + m['pr'] for m in batch['batch_members'])}")
 
 
+def _decide(batch: dict[str, Any], why: str) -> dict[str, Any]:
+    """Why the batch is released, whether it is red, and the members its failing tests point to ({} for nobody)."""
+    red = str(batch.get("detail") or "").startswith("checks ")
+    return {"why": why, "red": red, "culprits": batch_red.culprits(batch["batch_members"], why) if red else {}}
+
+
 def release_batch(q: Any, batch: dict[str, Any], why: str) -> None:
     """The batch did not merge: decide once (red or not, recorded on the row), take the row out of every arm at once
     (`needs work`, "batch closed: WHY": the arms and the needs-work re-check never read it), close it and read the close
     back. Only a confirmed close frees the members (module doc, step 5); until then the batch stays open and holds them."""
     members = batch["batch_members"]
-    release = batch.get("batch_release") or {"why": why, "red": str(batch.get("detail") or "").startswith("checks ")}
+    release = batch.get("batch_release") or _decide(batch, why)
     tries = int(release.get("tries") or 0) + 1
     q.update(batch["key"], status="needs work", detail=f"batch closed: {release['why']}", batch_release={**release, "tries": tries})
     head = batch.get("guarded_head") if batch.get("repo") == hzlib.CORE else None
@@ -708,11 +732,17 @@ def release_batch(q: Any, batch: dict[str, Any], why: str) -> None:
     if red:
         record_red(q, batch["pr"])
     rows = {i["key"]: i for i in q.load()["items"]}
-    halves = [members[: len(members) // 2], members[len(members) // 2:]] if red and not batch.get("batch_round") and len(members) >= BISECT_FROM else []
+    culprits = release.get("culprits") or {}
+    split = red and not culprits and not batch.get("batch_round") and len(members) >= BISECT_FROM
+    halves = [members[: len(members) // 2], members[len(members) // 2:]] if split else []
     for member in members:
         fields: dict[str, Any] = {"in_batch": None}
         if (rows.get(member["key"]) or {}).get("status") != "queued":
             pass  # it left the queue (needs work, dropped): only the batch mark goes
+        elif test := culprits.get(member["key"]):
+            fields.update(batch_solo=member["head"], batch_group=None, detail=f"batch #{batch['pr']} red in {test}, which only this PR changes: goes alone")
+        elif culprits:
+            fields.update(batch_group=None, detail=f"batch #{batch['pr']} red: batches again without {', '.join('#' + m['pr'] for m in members if m['key'] in culprits)}")
         elif halves:
             fields.update(batch_group=f"{batch['pr']}{'ab'[member in halves[1]]}", detail=f"batch #{batch['pr']} red: batches again with its half")
         elif red or not any(word in why for word in FREE):
@@ -741,8 +771,9 @@ def settle_batch(q: Any) -> None:
     Fail closed: a batch PR that cannot be read keeps its members held until a later tick reads it."""
     batch = open_batch(q.load()["items"])
     if batch is None:
+        settle_lost(q)
         return
-    pull = hzlib.ghj("pr", "view", batch["pr"], "-R", hzlib.CORE, "--json", "state,headRefOid", default=None)
+    pull = hzlib.ghj("pr", "view", batch["pr"], "-R", hzlib.CORE, "--json", "state,headRefOid,statusCheckRollup", default=None)
     if not isinstance(pull, dict) or not pull.get("state"):
         q.log(f"batch #{batch['pr']} cannot be read; its members stay held")
         return
@@ -782,6 +813,10 @@ def settle_batch(q: Any) -> None:
             q.stuck_or_merged(row, "needs work", f"head moved from {member['head'][:8]} while in batch #{batch['pr']}; ship it again")
             release_batch(q, batch, f"#{member['pr']} moved")
             return
+    if red := batch_red.early(q, pull.get("statusCheckRollup") or []):
+        q.log(f"batch #{batch['pr']}: red before its last job ended: {red}")
+        release_batch(q, {**batch, "detail": red}, red)
+        return
     tip = main_plan.main_tip()
     if SHA.fullmatch(tip or "") and tip != batch.get("batch_base"):  # never updated: a new batch from the new tip costs the same
         release_batch(q, batch, f"main moved from {str(batch.get('batch_base'))[:8]} to {tip[:8]}")
@@ -791,6 +826,28 @@ def settle_batch(q: Any) -> None:
         q.wire.raise_alarm(f"queue-batch-age:{batch['pr']}", "ALERT", f"batch #{batch['pr']} open for over {OPEN_SECONDS // 60} min "
                            f"({batch.get('detail') or 'no detail'}): released, its members go alone")
         release_batch(q, batch, f"open for over {OPEN_SECONDS // 60} min")
+
+
+def settle_lost(q: Any) -> None:
+    """No batch is open here, and a queued row still names one: its queue row is gone (`sm queue drop`), its PR may not be.
+    Only a PR on a `batch/` branch is closed; one that cannot be read, or whose close is not confirmed, is asked again."""
+    items = q.load()["items"]
+    known = {i["key"] for i in items}
+    lost: dict[str, list[str]] = {}
+    for item in items:
+        if item.get("status") == "queued" and item.get("in_batch") and item["in_batch"] not in known:
+            lost.setdefault(str(item["in_batch"]), []).append(item["key"])
+    for pr, members in lost.items():
+        pull = hzlib.ghj("pr", "view", pr, "-R", hzlib.CORE, "--json", "state,headRefName,headRefOid", default=None)
+        if not isinstance(pull, dict) or not pull.get("state"):
+            q.log(f"batch #{pr} is not in the queue any more and cannot be read; the next tick asks again")
+            continue
+        branch = str(pull.get("headRefName") or "")
+        if pull["state"] == "OPEN" and SYNTHETIC_BRANCH.fullmatch(branch) and not close_batch(
+                q, pr, branch, "it is not in the queue any more; its members batch again", expected_head=str(pull.get("headRefOid") or "")):
+            continue
+        for key in members:
+            q.update(key, in_batch=None)
 
 
 def resume(q: Any) -> str:
