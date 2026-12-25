@@ -338,6 +338,12 @@ def test_image_fill_uses_the_matching_version_and_does_not_hide_host_usage():
     ("pressure=2 swap_mb=59392 swap_limit_mb=4096", "memory: pressure level 2, swap used 59392 MB (limit 4096 MB)"),
     ("pressure=1 swap_mb=4096 swap_limit_mb=4096", "memory: pressure level 1, swap used 4096 MB (limit 4096 MB)"),
     ("pressure=1 swap_mb=0 min_available_mb=8192", "memory: pressure level 1, swap used 0 MB, available memory floor 8192 MB"),
+    ("pressure=1 swap_mb=0 min_available_mb=8192 avail_mb=6246",
+     "memory: pressure level 1, swap used 0 MB, available memory 6246 MB (floor 8192 MB)"),
+    ("pressure=1 swap_mb=0 min_available_mb=8192 avail_mb=0",
+     "memory: pressure level 1, swap used 0 MB, available memory 0 MB (floor 8192 MB)"),
+    ("pressure=1 swap_mb=0 min_available_mb=8192 avail_mb=", "memory: pressure level 1, swap used 0 MB, available memory floor 8192 MB"),
+    ("pressure=2 swap_mb=0 min_available_mb=0 avail_mb=6246", "memory: pressure level 2, swap used 0 MB"),
     ("pressure=4 swap_mb=? swap_limit_mb=", "memory: pressure level 4"),
     ("pressure=? swap_mb=4321 swap_limit_mb=", "memory: swap used 4321 MB"),
 ])

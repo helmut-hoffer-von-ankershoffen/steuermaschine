@@ -19,6 +19,8 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
 - `sm flow --history` shows how those numbers went: for each day of the last 7, 30 or up to 90 days, or with `--days 1` for each hour. The
   last value is always the one `sm flow` shows, by the same functions. A day nobody recorded is a gap, never a zero. How many agents and
   virtual machines were at work is noted from now on. Each measure also says how many changes or checks it is made of (`cases`).
+- `sm status --runners` says how much memory a Mac has when it starts no further virtual machine for want of it: "available memory
+  6246 MB (floor 8192 MB)". Until now only the floor stood there.
 - `sm status --runners --format json` lists the jobs that wait for one of our own runners as `jobs_waiting`, the oldest first, in the
   shape of `jobs_now`. Until now only waiting jobs of hosted runners were counted. It takes no further call to GitHub.
 - What is written into the tracker on a Mac that does not drive now reaches GitHub by itself, within about five minutes: its follower job
