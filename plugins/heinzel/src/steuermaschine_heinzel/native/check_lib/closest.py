@@ -3,7 +3,8 @@
 What a test file costs is never guessed here. Core records it for its CI lanes: tests/unit/lane_costs.toml and
 tests/integration/lane_costs.toml hold the worker-seconds of each file (the sum of its cases, measured). Until December
 2026 the limit was 40 files, whatever they took, and above it only the tests of the changed module ran. Replayed on 25
-faults that a unit or integration test had shown in CI, that rule finds 12 and this one 23 (25 December 2026).
+faults that a unit or integration test had shown in CI, that rule chooses the red test of 12 and this one of 23. On a
+Mac at least 11 and 19 of them are red; three show only on Linux (25 December 2026).
 """
 
 from __future__ import annotations
