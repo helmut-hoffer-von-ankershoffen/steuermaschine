@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 
-from ..queue_lib import core_facts, setup_failure
+from ..queue_lib import core_facts, setup_failure, slow_machine
 
 TOOLS = ("gitleaks", "actionlint", "pnpm", "electron", "uv", "gh", "vhs", "ttyd", "jq", "tools wheel")
 NET = re.compile(r"download failed|HTTP (?:error )?5\d\d|\b5\d\d (?:Server|Bad|Service|Gateway)|read timed out|timed out|Connection reset|curl: \(\d+\)", re.I)
@@ -77,7 +77,8 @@ def classify_jobs(jobs: list[dict], logs: dict[tuple[str, str], list[str]]) -> d
     """{job name: (kind, tool)} for the failed jobs of a run. A job without log lines is UNKNOWN; a job with several
     failed steps is a download only when every one is. When the log does not name the steps (the step column says
     UNKNOWN STEP), those lines of the job are judged against each failed step name. The aggregate job is AGGREGATE
-    when another job failed too; so is a Mac job that stood down because a Linux test had failed."""
+    when another job failed too; so is a Mac job that stood down because a Linux test had failed. A job whose test sessions
+    only ran out of their time is "too slow" (slow_machine.py)."""
     failed = [j for j in jobs if j.get("conclusion") == "failure"]
     out: dict[str, tuple[str, str | None]] = {}
     for j in failed:
@@ -87,6 +88,9 @@ def classify_jobs(jobs: list[dict], logs: dict[tuple[str, str], list[str]]) -> d
         said = "\n".join(line for (job, _), lines in logs.items() if job == j["name"] for line in lines)
         if len(failed) > 1 and setup_failure.stood_down(said):
             out[j["name"]] = ("AGGREGATE", "a Linux test had failed")
+            continue
+        if slow := slow_machine.too_slow(j, said):
+            out[j["name"]] = (slow_machine.CAUSE, slow)
             continue
         parts = [p["name"] for p in failed if p["name"].startswith(PART)]
         if parts and j["name"] not in parts and setup_failure.derived(said):

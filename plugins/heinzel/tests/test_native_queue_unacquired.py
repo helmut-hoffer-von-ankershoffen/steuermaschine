@@ -269,6 +269,53 @@ def test_setup_reruns_need_every_job_and_never_touch_main_or_a_release_or_focuse
     assert unacquired.pr_run(q(), item()) == 0 and hub.sent == []
 
 
+SLOW = stamped("!!!!!!! xdist.dsession.Interrupted: session-timeout: 660.0 sec exceeded !!!!!!!!", "15967 passed, 1 skipped in 682.16s (0:11:22)",
+               "✗ tests 692.6s", "##[warning]tests took 693s, over 85% of its 660s cap", "make: *** [test-parallel] Error 2", EXIT)
+SECOND = SLOW.replace("660", "420").replace("✗ tests", "✗ integration-2")
+RED_STEP = {"name": "units", "conclusion": "failure"}
+
+
+def slow_run(hub, log=SLOW, steps=(RED_STEP,), conclusion="failure"):
+    setup_run(hub, j1=log)
+    hub.jobs = [hub.job(1, "macOS tests", conclusion, [{"name": "setup", "conclusion": "success"}, *steps]), hub.jobs[1]]
+
+
+def test_a_job_out_of_time_without_a_failing_test_is_repeated_once_and_does_not_alarm(hub, monkeypatch):
+    slow_run(hub, SLOW + "\n" + SECOND, [RED_STEP, RED_STEP | {"name": "integration"}])
+    own = {"name": "macOS tests", "detailsUrl": f"https://github.com/{hzlib.CORE}/actions/runs/9/job/1"}
+    assert unacquired.holds(q(), item(), [own])  # neither `needs work` nor the alarm `queue-red`
+    assert "too slow (its tests ran past 660, 420 s, none had failed): macOS tests" in hub.notes[0]
+    monkeypatch.setattr(unacquired.time, "time", lambda: 9e9)  # the second attempt ends the same way
+    hub.run["run_attempt"] = 2
+    assert not unacquired.holds(q(), item(), [own]) and len(hub.sent) == 1
+
+
+@pytest.mark.parametrize("log", [
+    SLOW.replace("15967 passed", "1 failed, 15967 passed"),
+    SLOW.replace("1 skipped", "1 skipped, 2 errors"),
+    stamped("TEST failure tests/unit/a_test.py::test_a phase=call seconds=15.0") + "\n" + SLOW,
+    stamped("E2E failure tests/e2e/a_test.py::test_a phase=call seconds=15.0") + "\n" + SLOW,
+    stamped("  FAILED tests/unit/a_test.py::test_a - AssertionError") + "\n" + SLOW,
+    stamped("✗ web-tests 12.0s") + "\n" + SLOW,  # another command of the same step
+    SLOW + "\n" + SECOND,  # two sessions, one failed step: something is not understood
+    stamped("✗ tests 720.0s (timed out after 720s)", EXIT),  # a step that hung and was ended from outside
+])
+def test_a_job_out_of_time_beside_any_other_sign_stays_red(hub, log):
+    slow_run(hub, log)
+    assert unacquired.pr_run(q(), item()) == 0 and hub.sent == []
+
+
+def test_a_slow_job_needs_its_own_red_steps_and_is_never_a_release_or_main(hub):
+    slow_run(hub, steps=[RED_STEP, RED_STEP | {"name": "upload"}])
+    assert unacquired.pr_run(q(), item()) == 0
+    slow_run(hub, conclusion="timed_out")
+    assert unacquired.pr_run(q(), item()) == 0
+    slow_run(hub)
+    unacquired.main_runs(q())
+    hub.view["headRefName"] = "release/v1.0.0"
+    assert unacquired.pr_run(q(), item()) == 0 and hub.sent == []
+
+
 def test_a_failed_check_of_a_still_running_run_waits_for_its_logs(hub):
     hub.rows[0].update(status="in_progress", conclusion="")
     own = {"name": "e2e", "detailsUrl": f"https://github.com/{hzlib.CORE}/actions/runs/9/job/1"}

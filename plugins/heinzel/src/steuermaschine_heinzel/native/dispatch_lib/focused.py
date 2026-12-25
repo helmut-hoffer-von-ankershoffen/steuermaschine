@@ -135,7 +135,17 @@ class Unreadable(SystemExit):
     It refuses a new start; it is no reason to cancel runs that already started."""
 
 
+class NoJobsYet(Unreadable):
+    """GitHub lists a run that is new, and answers 404 for its jobs: it has not made them yet."""
+
+    def __init__(self, run: int, why: object) -> None:
+        super().__init__(why)
+        self.run = run
+
+
 INVENTORY_BACKOFF = (2.0, 5.0)  # seconds before the 2nd and the 3rd read
+NEW_RUN_SECONDS = 120.0  # as long as this GitHub may need to make the jobs of a run
+NO_JOBS_YET_BACKOFF = (20.0, 40.0, 60.0)  # seconds before each further look at everything; together NEW_RUN_SECONDS
 
 
 def _inventory_once(endpoint, key, repo=""):
@@ -174,6 +184,25 @@ def jobs_of(rid, repo=""):
            or any(not isinstance(label, str) for label in job["labels"]) for job in jobs):
         raise SystemExit(f"refusing: uncertain runner inventory for run {rid}")
     return jobs
+
+
+def jobs_of_listed(run: dict[str, Any]) -> list[dict[str, Any]]:
+    """The jobs of a run from the list of active ones. Raises `NoJobsYet` if it is too new to have any."""
+    try:
+        return jobs_of(run["id"])
+    except Unreadable as err:
+        if "(HTTP 404)" in str(err.code) and _is_new(run):
+            raise NoJobsYet(run["id"], err.code) from err
+        raise
+
+
+def _is_new(run: dict[str, Any]) -> bool:
+    """Whether RUN was created less than NEW_RUN_SECONDS ago. A run that does not say when it was is not new."""
+    try:
+        created = datetime.fromisoformat(str(run.get("created_at")).replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return False
+    return WIRE.clock.now() - created < NEW_RUN_SECONDS
 
 
 def workflow_path(run: dict[str, Any]) -> str:
@@ -259,16 +288,28 @@ def rows(*, strict=False):
 
 
 def admit(start, wants_arm, wait_for_slot, *, new_jobs=1, new_arm_jobs=None, rerun_id=None, for_main=False):
-    """Serialize observation, the remote start, and the local receipt. Never retry an ambiguous start."""
+    """Serialize observation, the remote start, and the local receipt. Never retry an ambiguous start.
+
+    A new run without a job list yet says nothing about capacity: everything is looked at again a bounded number of
+    times, and nobody holds the lock meanwhile."""
     t0 = WIRE.clock.now()
+    pauses = iter(NO_JOBS_YET_BACKOFF)
     while True:
-        with admission_lock():
-            pending = STATE.with_suffix(".pending")
-            if pending.exists():
-                raise SystemExit(f"refusing: reconcile the uncertain focused start in {pending} before retrying")
-            why = _capacity(wants_arm, new_jobs, new_arm_jobs, rerun_id, for_main)
-            if not why:
-                return start(pending)
+        try:
+            with admission_lock():
+                pending = STATE.with_suffix(".pending")
+                if pending.exists():
+                    raise SystemExit(f"refusing: reconcile the uncertain focused start in {pending} before retrying")
+                why = _capacity(wants_arm, new_jobs, new_arm_jobs, rerun_id, for_main)
+                if not why:
+                    return start(pending)
+        except NoJobsYet as err:
+            pause = next(pauses, None)
+            if pause is None:
+                raise
+            out(f"run {err.run} is new and has no job list yet: looking again in {pause:.0f} s")
+            WIRE.clock.sleep(pause)
+            continue
         if not wait_for_slot or "release/*" in why or WIRE.clock.now() - t0 > 30 * 60:  # beside a candidate a refused start does not wait here
             raise SystemExit(why)
         out(f"{why.removeprefix('refusing: ')}: waiting for a slot")
@@ -295,7 +336,7 @@ def _capacity(wants_arm, new_jobs=1, new_arm_jobs=None, rerun_id=None, for_main=
         return why
     jobs = []
     for rid in runs.keys() | tracked.keys():
-        active = [j for j in jobs_of(rid) if j["status"] in c.ACTIVE] if rid in runs else []
+        active = [j for j in jobs_of_listed(runs[rid]) if j["status"] in c.ACTIVE] if rid in runs else []
         if not active and rid in tracked:
             row = tracked[rid]
             active = [{"labels": ["macos-latest"] if i < row.get("arm_jobs", 1) else []}

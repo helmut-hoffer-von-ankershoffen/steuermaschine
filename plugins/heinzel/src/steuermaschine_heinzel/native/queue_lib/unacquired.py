@@ -7,7 +7,8 @@ A run qualifies when EVERY job of its latest attempt that did not pass, the aggr
   where nothing else still runs, is cancelled ONCE per run (recorded before the request) and then counts as never
   acquired: GitHub keeps such a job queued for hours (the macOS arm64 shortage, 2026-12-09);
 - for a queued PR's run only: its tool download failed in setup, so no test ran, or it only repeats such a job
-  (setup_failure.py). Main and release PRs keep their first attempt.
+  (setup_failure.py); or its test sessions ran out of their time and no test had failed (slow_machine.py), once, on its
+  first attempt. Main and release PRs keep their first attempt.
 - on main only (both repositories; also while a release candidate holds main, bead iu93k): a job whose self-hosted runner
   lost communication with GitHub (runner_lost.py: no failed step, a self-hosted runner, and GitHub's annotation; never
   a missing log alone). Such a run is rerun ONCE: only its attempt 1 and only when nothing was rerun for it before; a
@@ -42,7 +43,7 @@ from typing import Any
 from steuermaschine.github.logs import job_log
 
 from ..release_lib import candidate_capacity
-from . import core_facts, cut_off, hzlib, main_lanes, overrides, runner_lost, setup_failure, wire
+from . import core_facts, cut_off, hzlib, main_lanes, overrides, runner_lost, setup_failure, slow_machine, wire
 
 LIMIT = 2
 SETTLE_SECONDS = 600  # GitHub may still show the old failed checks this long after a request
@@ -117,11 +118,11 @@ def _api(path: str) -> Any:
     return hzlib.ghj("api", path, default=None)
 
 
-def _infra(job: dict[str, Any], setup: bool, repo: str = hzlib.CORE, stale: tuple[str, ...] = (), lost: bool = False) -> str:
+def _infra(job: dict[str, Any], setup: bool, repo: str = hzlib.CORE, stale: tuple[str, ...] = (), lost: bool = False, first: bool = False) -> str:
     """Why JOB, which did not pass, says nothing about the code: "never acquired", "queued past the limit" (a job this
     module cancelled, STALE, that never ran a step), "runner-lost (runner R lost at T)" and "cut off (its limit of N min at T)"
     (only with LOST: main),
-    "download failed in setup" (Core, only with SETUP), "derived" (the coverage floor repeating its Coverage job), or ""
+    "download failed in setup" (Core, only with SETUP), "too slow (...)" (the same, only on the FIRST attempt), "derived" (the coverage floor repeating its Coverage job), or ""
     for anything else or unreadable."""
     if job.get("name") in stale and job.get("conclusion") == "cancelled" and job.get("steps") == []:
         return "queued past the limit"
@@ -136,6 +137,8 @@ def _infra(job: dict[str, Any], setup: bool, repo: str = hzlib.CORE, stale: tupl
     log = _log(job)
     if setup_failure.download(log):
         return "download failed in setup"
+    if first and (evidence := slow_machine.too_slow(job, log)):
+        return f"{slow_machine.CAUSE} ({evidence})"
     return "derived" if setup_failure.derived(log) else ""
 
 
@@ -179,7 +182,7 @@ def infra_jobs(q: Any, run_id: int, attempt: int, sha: str, setup: bool, repo: s
     for job in jobs:
         if job["name"] == aggregate or job.get("conclusion") in PASSED:
             continue
-        why = _infra(job, setup, repo, stale, lost)
+        why = _infra(job, setup, repo, stale, lost, attempt == runner_lost.ONCE)
         if not why and repo != hzlib.CORE:
             later.append(job)  # perhaps the aggregate: judged once the infrastructure jobs are known
             continue

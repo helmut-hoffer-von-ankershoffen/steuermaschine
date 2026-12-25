@@ -5,6 +5,7 @@ import subprocess
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from datetime import UTC, datetime
 from threading import Barrier
 from types import SimpleNamespace
 
@@ -260,6 +261,73 @@ def test_failed_inventory_api_refuses_before_start(cli, monkeypatch):
     monkeypatch.setattr(cli, "ghj", unavailable)
     with pytest.raises(SystemExit, match="unavailable"):
         cli.admit(lambda _: pytest.fail("started without evidence"), False, False)
+    assert cli.WIRE.clock.slept == [2.0, 5.0]
+
+
+NOT_FOUND = "gh api --paginate --slurp: gh: Not Found (HTTP 404)"
+
+
+def run_without_jobs(cli, monkeypatch, *, age, reads, error=NOT_FOUND):
+    """GitHub lists run 1, `age` seconds old, and answers `error` for its jobs until they were read `reads` times."""
+    asked = []
+    created = datetime.fromtimestamp(cli.WIRE.clock.now() - age, UTC).strftime("%Y-%m-%dT%H:%M:%SZ") if age is not None else None
+
+    def github(*args):
+        endpoint = args[-1]
+        if "status=queued" in endpoint:
+            return [{"total_count": 1, "workflow_runs": [{**run(1, workflow="pages.yml"), "created_at": created}]}]
+        if "/jobs?" in endpoint:
+            asked.append(endpoint)
+            if len(asked) <= reads:
+                raise SystemExit(error)
+            return [{"total_count": 1, "jobs": [job("site", status="queued")]}]
+        return [{"total_count": 0, "workflow_runs": []}]
+
+    monkeypatch.setattr(cli, "ghj", github)
+    return asked
+
+
+def test_a_new_run_without_a_job_list_yet_is_looked_at_again_and_the_start_goes_on(cli, monkeypatch, capsys):
+    asked = run_without_jobs(cli, monkeypatch, age=20, reads=3)
+    free = []
+
+    def pause(seconds):
+        if seconds >= cli.NO_JOBS_YET_BACKOFF[0]:  # nobody else on this machine waits for GitHub meanwhile
+            with cli.WIRE.store.lock(cli.LOCK):
+                free.append(seconds)
+
+    slept = cli.WIRE.clock.sleep
+    monkeypatch.setattr(cli.WIRE.clock, "sleep", lambda seconds: (slept(seconds), pause(seconds)))
+    assert cli.admit(lambda _: "started", False, False) == "started"
+    assert len(asked) == 4 and free == [20.0]
+    assert "run 1 is new and has no job list yet: looking again in 20 s" in capsys.readouterr().out
+
+
+def test_a_new_run_that_gets_no_job_list_refuses_after_three_more_looks_at_most(cli, monkeypatch):
+    asked = run_without_jobs(cli, monkeypatch, age=-60, reads=100)  # GitHub's clock is a minute ahead of this one
+    with pytest.raises(cli.Unreadable, match=r"HTTP 404\) after 3 reads"):
+        cli.admit(lambda _: pytest.fail("started without job evidence"), False, False)
+    looks = [pause for pause in cli.WIRE.clock.slept if pause not in cli.INVENTORY_BACKOFF]
+    assert looks == [20.0, 40.0, 60.0] and len(asked) == 4 * 3
+
+
+def test_a_run_that_is_no_longer_new_and_still_has_no_job_list_refuses(cli, monkeypatch):
+    asked = run_without_jobs(cli, monkeypatch, age=60, reads=100)
+    with pytest.raises(cli.Unreadable, match="after 3 reads"):
+        cli.admit(lambda _: pytest.fail("started without job evidence"), False, False)
+    assert [pause for pause in cli.WIRE.clock.slept if pause not in cli.INVENTORY_BACKOFF] == [20.0, 40.0]
+    assert len(asked) == 3 * 3
+
+
+@pytest.mark.parametrize(("age", "error"), [
+    (121, NOT_FOUND),  # an old run without jobs is no run that is still coming
+    (None, NOT_FOUND),  # nobody knows how old it is
+    (20, "gh api --paginate --slurp: gh: Server Error (HTTP 502)"),
+])
+def test_any_other_unreadable_job_list_refuses_as_before(cli, monkeypatch, age, error):
+    run_without_jobs(cli, monkeypatch, age=age, reads=100, error=error)
+    with pytest.raises(cli.Unreadable, match="after 3 reads"):
+        cli.admit(lambda _: pytest.fail("started without job evidence"), False, True)
     assert cli.WIRE.clock.slept == [2.0, 5.0]
 
 
