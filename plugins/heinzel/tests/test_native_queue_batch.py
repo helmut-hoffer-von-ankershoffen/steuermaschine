@@ -13,7 +13,7 @@ import pytest
 
 from steuermaschine.github.testing import FakeGh
 from steuermaschine.protocols import Result
-from steuermaschine_heinzel.native.queue_lib import auto_arm, batch_queue, bead_stamp, combine_notes, core_facts, full_pr, hzlib, main_plan, wire
+from steuermaschine_heinzel.native.queue_lib import auto_arm, batch_queue, bead_stamp, combine_notes, core_facts, full_pr, hzlib, main_plan, queue_daemon, wire
 
 CORE = hzlib.CORE
 MAIN = "1" * 40
@@ -25,6 +25,8 @@ FREEZE = auto_arm.freeze_without_candidate  # the real one, before the fixture r
 
 class Queue:
     """The queue functions batch_queue calls, over a list of rows."""
+
+    FAILED_TEST = queue_daemon.FAILED_TEST
 
     def __init__(self, rows: list[dict[str, Any]]) -> None:
         self.items, self.logs, self.state = rows, [], "green"
@@ -370,6 +372,132 @@ def test_a_red_batch_of_two_sends_every_member_alone(gh):
     batch_queue.settle_batch(q)
     assert all(q.row(n)["batch_solo"] == HEADS[n] and "goes alone" in q.row(n)["detail"] for n in ("901", "902"))
     assert batch_queue.form_batch(q, 0) == ""
+
+
+FAILED_LOG = "2026-12-25T07:18:00.1234567Z FAILED tests/unit/clock_test.py::test_drag - AssertionError\n"
+
+
+def running(gh: FakeGh, conclusion: str = "FAILURE", log: Any = FAILED_LOG) -> None:
+    """The batch's CI: one gating job has ended, others still run."""
+    rollup = [{"name": "Test (unit)", "status": "COMPLETED", "conclusion": conclusion, "detailsUrl": f"https://github.com/{CORE}/actions/runs/7/job/71"},
+              {"name": "End-to-end web-1", "status": "IN_PROGRESS", "conclusion": ""}, {"name": "CI OK", "status": "QUEUED", "conclusion": ""}]
+    gh.on(f"pr view 950 -R {CORE} --json state,headRefOid,statusCheckRollup", {"state": "OPEN", "headRefOid": BATCH_HEAD, "statusCheckRollup": rollup})
+    gh.on("actions/jobs/71/logs", log)
+
+
+def changes(gh: FakeGh, **files: list[str]) -> None:
+    for pr, names in files.items():
+        gh.on(f"repos/{CORE}/pulls/{pr[1:]}/files", [[{"filename": name} for name in names]])
+
+
+def test_a_batch_with_a_red_member_is_built_again_without_it_while_other_jobs_still_run(gh):
+    """25 December 2026: one red test kept four other PRs waiting up to 40 minutes for jobs that could no longer help."""
+    q = Queue([entry(n) for n in ("901", "902", "903", "904", "905")])
+    batch_queue.form_batch(q, 0)
+    running(gh)
+    changes(gh, p901=["src/a.py"], p902=["src/b.py", "tests/unit/b_test.py"], p903=["src/clock.py", "tests/unit/clock_test.py"], p904=["src/d.py"], p905=["src/e.py"])
+    gh.on("pr create", "https://github.com/x/heinzel/pull/951\n")
+    batch_queue.batch_tick(q)  # one tick: it closes the red one and opens the next
+    assert any(w.startswith("pr close 950") for w in writes(gh))
+    assert [m["pr"] for m in q.row("951")["batch_members"]] == ["901", "902", "904", "905"]
+    assert q.row("903")["batch_solo"] == HEADS["903"] and "tests/unit/clock_test.py" in q.row("903")["detail"]
+    assert q.extra["batch_stop"]["red"] == ["950"]  # it counts as a red batch like any other
+
+
+@pytest.mark.parametrize(("files", "why"), [
+    ({"p901": ["tests/unit/clock_test.py"], "p902": ["tests/unit/clock_test.py"], "p903": ["c"], "p904": ["d"]}, "two members changed it"),
+    ({"p901": ["a"], "p902": ["b"], "p903": ["c"], "p904": ["d"]}, "no member changed it"),
+    ({"p901": ["tests/unit/clock_test.py"], "p902": ["b"], "p903": ["c"]}, "a member cannot be read"),
+])
+def test_a_red_batch_that_points_to_nobody_is_split_as_before_but_at_once(gh, files, why):
+    q = Queue([entry(n) for n in ("901", "902", "903", "904")])
+    batch_queue.form_batch(q, 0)
+    running(gh)
+    for pr in ("901", "902", "903", "904"):
+        gh.on(f"repos/{CORE}/pulls/{pr}/files", refused("Not Found"))
+    changes(gh, **files)
+    batch_queue.settle_batch(q)
+    assert q.row("950")["batch_done"], why
+    assert [q.row(n)["batch_group"] for n in ("901", "902", "903", "904")] == ["950a", "950a", "950b", "950b"]
+
+
+@pytest.mark.parametrize(("conclusion", "log"), [
+    ("SUCCESS", FAILED_LOG),
+    ("CANCELLED", FAILED_LOG),  # nobody's verdict: it may run again
+    ("TIMED_OUT", FAILED_LOG),  # a slow machine is no red test
+    ("FAILURE", ""),  # it never had a runner: the queue reruns it once the run has ended
+    ("FAILURE", refused("Not Found")),  # the log cannot be read
+    ("FAILURE", "the machine went away\n"),  # no failing test says why
+])
+def test_a_batch_whose_failure_is_not_proven_waits_for_its_last_job(gh, conclusion, log):
+    q = Queue([entry("901"), entry("902"), entry("903")])
+    batch_queue.form_batch(q, 0)
+    running(gh, conclusion, log)
+    before = len(writes(gh))
+    batch_queue.settle_batch(q)
+    assert len(writes(gh)) == before and not q.row("950").get("batch_done")
+
+
+def test_an_advisory_failure_never_ends_a_batch(gh, monkeypatch):
+    monkeypatch.setattr(hzlib, "advisory_checks", lambda repo: {"Test (unit)"})
+    q = Queue([entry("901"), entry("902")])
+    batch_queue.form_batch(q, 0)
+    running(gh)
+    batch_queue.settle_batch(q)
+    assert not q.row("950").get("batch_done")
+
+
+def test_a_finished_red_batch_names_its_member_too(gh):
+    q = Queue([entry(n) for n in ("901", "902", "903")])
+    batch_queue.form_batch(q, 0)
+    red(q)  # as the arms record it: "checks CI OK; tests tests/test_x.py::test_y"
+    changes(gh, p901=["src/a.py"], p902=["tests/test_x.py"], p903=["src/c.py"])
+    batch_queue.settle_batch(q)
+    assert q.row("902")["batch_solo"] == HEADS["902"]
+    assert not any(q.row(n).get("batch_solo") or q.row(n).get("batch_group") for n in ("901", "903"))
+
+
+def test_a_batch_taken_out_of_the_queue_is_closed_and_its_members_batch_again(gh):
+    """25 December 2026: the row of batch #1572 was gone, its PR and branch were not, and for an hour no batch could be made."""
+    q = Queue([entry("901"), entry("902")])
+    batch_queue.form_batch(q, 0)
+    branch = f"batch/{MAIN[:8]}-901-902"
+    q.items = [r for r in q.items if r["key"] != "950"]
+    gh.on(f"pr view 950 -R {CORE} --json state,headRefName,headRefOid", {"state": "OPEN", "headRefName": branch, "headRefOid": BATCH_HEAD})
+    gh.on("pr create", "https://github.com/x/heinzel/pull/951\n")
+    batch_queue.batch_tick(q)
+    done = writes(gh)
+    assert any(w.startswith("pr close 950") for w in done) and f"api -X DELETE repos/{CORE}/git/refs/heads/{branch}" in done
+    assert q.row("901")["in_batch"] == q.row("902")["in_batch"] == "951"
+
+
+@pytest.mark.parametrize(("left", "closed"), [([{"number": 950, "headRefOid": BATCH_HEAD}], ["pr close 950"]), ([], []), (refused("Bad gateway"), None)])
+def test_a_branch_left_by_an_earlier_batch_blocks_one_tick_not_every_one(gh, left, closed):
+    """Both members were queued again, so no row names the batch that left the branch."""
+    q, branch = Queue([entry("901"), entry("902")]), f"batch/{MAIN[:8]}-901-902"
+    gh.on("git/refs -f", refused("Reference already exists"), {}).on(f"pr list -R {CORE} --head {branch}", left)
+    gh.on(f"pr view 950 -R {CORE} --json state", {"state": "CLOSED"})
+    batch_queue.batch_tick(q)
+    assert batch_queue.open_batch(q.items) is None
+    done = [" ".join(w.split()[:3]) for w in writes(gh) if w.startswith("pr close")]
+    assert done == (closed or [])
+    assert (f"api -X DELETE repos/{CORE}/git/refs/heads/{branch}" in writes(gh)) is (closed is not None)  # unreadable: nothing is touched
+    if closed is not None:
+        batch_queue.batch_tick(q)
+        assert batch_queue.open_batch(q.items)["batch_branch"] == branch
+
+
+@pytest.mark.parametrize(("answer", "closes", "held"), [
+    ({"state": "MERGED", "headRefName": "batch/11111111-901-902", "headRefOid": BATCH_HEAD}, False, False),
+    ({"state": "OPEN", "headRefName": "feat/mine", "headRefOid": BATCH_HEAD}, False, False),  # never a PR the queue did not make
+    (502, False, True),  # asked again at the next tick
+])
+def test_only_the_queues_own_lost_batch_is_closed(gh, answer, closes, held):
+    q = Queue([entry("901", in_batch="950")])
+    gh.on(f"pr view 950 -R {CORE} --json state,headRefName,headRefOid", answer)
+    batch_queue.settle_batch(q)
+    assert any(w.startswith("pr close") for w in writes(gh)) is closes
+    assert (q.row("901")["in_batch"] == "950") is held
 
 
 def test_a_bisected_half_that_cannot_form_goes_alone(gh):

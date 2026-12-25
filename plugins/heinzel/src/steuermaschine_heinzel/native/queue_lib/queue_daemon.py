@@ -3187,8 +3187,11 @@ def _main(argv: list[str]) -> int:
         keys = [hzlib.split_key(p)[2] for p in pr_words(args.pr)]
         with state_lock():
             data = load()
+            gone = [i["key"] for i in data["items"] if i["key"] in keys]
             data["items"] = [i for i in data["items"] if i["key"] not in keys]
             save(data)
+        if gone:
+            log(f"taken out of the queue by hand: {', '.join(gone)}")
         from . import stall as hz_alarm
         for key in keys:  # nobody waits for them any more, so no alarm speaks of them
             hz_alarm.clear(f"stall:{key}", "queue")
