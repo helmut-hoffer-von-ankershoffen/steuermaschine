@@ -148,12 +148,13 @@ def test_a_change_goes_on_with_the_pull_request_that_combined_it_and_with_the_re
 
 def test_the_numbers_come_from_the_steps(day):
     m = day["measures"]
-    assert m["reruns_per_merge"] == {"now": None, "before": None, "target": None, "unit": "per merge"}  # nothing here counts them
+    assert m["reruns_per_merge"] == {"now": None, "before": None, "target": None, "unit": "per merge", "cases": None}  # nothing here counts them
     assert m["first_try_green"]["now"] == 0.6 and m["first_try_green"]["target"] == 0.9
     assert (m["bugs_open"]["now"], m["bugs_found_by_owner"]["now"]) == (2, 1)
     assert (m["agents_busy"]["now"], m["vms_busy"]["now"], m["agents_busy"]["before"]) == (1, 1, None)
     # from the begin of the work until it could be installed: 456 minutes for the clock, 90 for the map, 90 for the tool's release
     assert (m["lead_time"]["now"], m["lead_time"]["before"], m["ask_to_candidate"]["now"]) == (90, None, round((30 - 12.4) * 60))
+    assert (m["lead_time"]["cases"], m["ask_to_candidate"]["cases"], m["first_try_green"]["cases"]) == (3, 1, 10)  # not the same changes
     assert sum(hour["merged"] for hour in day["hours"]) == len([i for i in day["items"] if any(s["station"] == "main" for s in i["trail"])])
 
 
@@ -246,9 +247,9 @@ def test_the_time_after_a_step_nobody_noted_is_not_counted_as_time_there():
     assert next(s for s in answer.stations if s.id == "review").median_minutes is None
 
 
-def test_more_changes_than_fit_are_counted_and_named():
+def test_more_changes_than_fit_are_counted():
     answer = draw([core(n, "review", 1 + n / 1000, title=f"fix: {n}") for n in range(1, 231)])
-    assert len(answer.items) == 200 and answer.stations[2].count == 230 and "30 more changes are counted at their station but not listed." in answer.gaps
+    assert len(answer.items) == 200 and answer.stations[2].count == 230 and answer.unlisted == 30 and not [gap for gap in answer.gaps if "30" in gap]
 
 
 def test_a_release_is_no_change_and_a_change_that_no_release_holds_ends_on_main():

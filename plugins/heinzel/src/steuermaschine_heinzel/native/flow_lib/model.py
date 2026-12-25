@@ -83,11 +83,12 @@ class Measure(Model):
     before: float | None = None
     target: float | None = None
     unit: str
+    cases: int | None = Field(default=None, description="How many changes or checks `now` is made of.")
 
 
 class Measures(Model):
-    lead_time: Measure = Measure(unit="min")
-    ask_to_candidate: Measure = Measure(unit="min")
+    lead_time: Measure = Measure(unit="min")  # from the begin of the work until it could be installed
+    ask_to_candidate: Measure = Measure(unit="min")  # the same from the ask on, of the changes that have an issue
     candidates_per_hour: Measure = Measure(unit="per hour")
     first_try_green: Measure = Measure(unit="share")
     reruns_per_merge: Measure = Measure(unit="per merge")  # never filled: nothing on this machine counts reruns
@@ -113,12 +114,52 @@ class Flow(Model):
     hours: list[Hour] = []
     measures: Measures = Measures()
     slowest: Slowest | None = None
+    unlisted: int = Field(default=0, description="Changes that `stations` count and `items` leave out.")
     gaps: list[str] = []
 
     def render(self) -> list[str]:
         from .text import page
 
         return page(self)
+
+
+class Slot(Model):
+    since: str
+    until: str
+
+
+class Series(Model):
+    unit: str
+    target: float | None = None
+    since: str | None = Field(default=None, description="From when on there are records; None: there are none.")
+    values: list[float | None] = Field(default=[], description="One per slot; None: not known, which is not 0.")
+    cases: list[int | None] = Field(default=[], description="How many changes or checks each value is made of.")
+
+
+class StationHistory(Model):
+    id: StationId
+    title: str
+    counts: list[float | None] = Field(default=[], description="How many were there, on average over the slot; of `released`: how many were.")
+    minutes: list[float | None] = Field(default=[], description="Usual time there, of what left.")
+    left: list[int | None] = Field(default=[], description="How many left with a known time.")
+
+
+class History(Model):
+    """`sm flow --history`: the same numbers for each day, or for each hour of the last one. The last value of every list is now."""
+
+    format: int = 1
+    as_of: str
+    days: int
+    bucket: Literal["hour", "day"]
+    since: str | None = Field(default=None, description="When the record of the changes begins; None: it is empty.")
+    slots: list[Slot]
+    measures: dict[str, Series] = {}
+    stations: list[StationHistory] = []
+
+    def render(self) -> list[str]:
+        from .text import past
+
+        return past(self)
 
 
 class Filled(Model):

@@ -42,7 +42,8 @@ class Change:
     asked_by: str | None = None
     asked: float | None = None
     closed: float | None = None  # its issue is closed
-    ended: bool = False  # its pull request ended without a merge
+    ended: float | None = None  # when its pull request ended without a merge
+    found_ended: float | None = None  # its end was found this late, when it was nobody knows
     active: bool = False  # its issue is in work
     put_off: bool = False  # its issue is deferred
     last: bool = False  # no release will ever hold it: main is its end
@@ -202,7 +203,9 @@ class Collection:
         if step == "closed":  # without a merge: its issue, if it has one, is where it was before
             if change.bead and not any(name == "main" for _, name in change.events):
                 change.events.append((at, "building" if change.active else "asked"))
-            change.ended = True
+            change.ended = at
+            if row.get("from") == "backfill":
+                change.found_ended = at
             return
         if step not in ORDER:
             return
@@ -213,7 +216,7 @@ class Collection:
         if step == "main":
             self.merged.add(pr)
             change.last = row.get("last") is True or (change.last and change.pr == pr[1])
-        change.repo, change.pr, change.ended = *pr, False
+        change.repo, change.pr, change.ended = *pr, None
         if sha and not (change.sha.startswith(sha) and len(sha) < len(change.sha)):
             change.sha = sha
         change.release = change.release or RELEASE.match(str(row.get("title"))) is not None

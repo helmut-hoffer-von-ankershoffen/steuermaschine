@@ -22,7 +22,7 @@ from steuermaschine.github import Gh
 
 from ... import state as statedir
 from ..queue_lib import hzlib
-from . import holds, names, places, record, seen
+from . import at_work, holds, names, places, record, seen
 
 DAY = 86400.0
 TICK_DAYS = 2
@@ -339,6 +339,7 @@ def tick(rt: Any, waits: Callable[[], bool] = lambda: False) -> None:
         pass
     kept = read(mark)
     record.keep(mark, {}, now)
+    at_work.note(now)
     _, stopped = fill(rt, TICK_DAYS, lambda: 0.0 if waits() else now + SECONDS - float(rt.providers.clock.now()), str(kept.get("next") or "") if isinstance(kept, dict) else "")
     if stopped:  # the next tick goes on, whenever it comes
         record.keep(mark, {"next": stopped}, now - EVERY)
