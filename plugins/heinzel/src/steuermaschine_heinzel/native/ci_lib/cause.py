@@ -77,15 +77,19 @@ def classify_jobs(jobs: list[dict], logs: dict[tuple[str, str], list[str]]) -> d
     """{job name: (kind, tool)} for the failed jobs of a run. A job without log lines is UNKNOWN; a job with several
     failed steps is a download only when every one is. When the log does not name the steps (the step column says
     UNKNOWN STEP), those lines of the job are judged against each failed step name. The aggregate job is AGGREGATE
-    when another job failed too."""
+    when another job failed too; so is a Mac job that stood down because a Linux test had failed."""
     failed = [j for j in jobs if j.get("conclusion") == "failure"]
     out: dict[str, tuple[str, str | None]] = {}
     for j in failed:
         if j["name"] == core_facts.aggregate() and len(failed) > 1:
             out[j["name"]] = ("AGGREGATE", None)
             continue
+        said = "\n".join(line for (job, _), lines in logs.items() if job == j["name"] for line in lines)
+        if len(failed) > 1 and setup_failure.stood_down(said):
+            out[j["name"]] = ("AGGREGATE", "a Linux test had failed")
+            continue
         parts = [p["name"] for p in failed if p["name"].startswith(PART)]
-        if parts and j["name"] not in parts and setup_failure.derived("\n".join(line for (job, _), lines in logs.items() if job == j["name"] for line in lines)):
+        if parts and j["name"] not in parts and setup_failure.derived(said):
             out[j["name"]] = ("AGGREGATE", "repeats " + ", ".join(parts))  # the Coverage job and the Coverage floor repeat a failed part
             continue
         fsteps = [s["name"] for s in j.get("steps", []) if s.get("conclusion") == "failure"] or [""]

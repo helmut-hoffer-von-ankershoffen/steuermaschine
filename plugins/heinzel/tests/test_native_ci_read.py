@@ -6,6 +6,8 @@ import json
 import re
 from pathlib import Path
 
+import pytest
+
 from steuermaschine.app import Runtime
 from steuermaschine.config import Project
 from steuermaschine.github import logs
@@ -349,7 +351,6 @@ def test_signature_entries_are_valid_and_leave_name_entries_intact(tmp_path):
     assert known_failures.signature_bead("x PR scoped coverage below the 90% report threshold y", signatures) == "et9a"
     assert known_failures.signature_bead("Web-2 failed", signatures) is None
     path.write_text('[[known]]\nsignature = " "\nbead = "et9a"\nadded = 2026-11-08\n')
-    import pytest
 
     with pytest.raises(ValueError):
         known_failures.known_entries(str(path), strict=True)
@@ -374,3 +375,21 @@ def test_coverage_and_floor_repeat_the_failed_part_and_are_not_an_unknown_cause(
 def test_a_coverage_job_with_no_failed_part_stays_unknown():
     jobs = [{"name": "Coverage", "conclusion": "failure", "steps": [{"name": "s", "conclusion": "failure"}]}]
     assert c.classify_jobs(jobs, c.split_log("\n".join(_log("Coverage", "s", "coverage-2026-12-16.log"))))["Coverage"] == ("UNKNOWN", None)
+
+
+STOOD_DOWN = ("2026-12-25T15:00:01.0000000Z ##[error]Linux already refused this run: Test (ubuntu-24.04, Python 3.15, unit-1). "
+              "The fix starts a new run; repeating the failed jobs repeats this one too.\n2026-12-25T15:00:01.1000000Z ##[error]Process completed with exit code 1.")
+MAC_TEST = "2026-12-25T15:00:00.0000000Z ##[error]tests/unit/a_test.py::test_a failed\n2026-12-25T15:00:00.1000000Z E   AssertionError: 1\n"
+
+
+@pytest.mark.parametrize(("log", "others", "expected"), [
+    (STOOD_DOWN, 1, ("AGGREGATE", "a Linux test had failed")),
+    (MAC_TEST + STOOD_DOWN, 1, ("TEST", None)),  # the Mac had found something itself before it stood down
+    (STOOD_DOWN, 0, ("UNKNOWN", None))])  # nothing else failed: then the reason is not known
+def test_a_mac_job_that_stood_down_repeats_the_linux_failure(log, others, expected):
+    step = "Stop when Linux already refused this run"
+    names = ["macOS tests", *["Test (ubuntu-24.04, Python 3.15, unit-1)"] * others]
+    jobs = [{"name": n, "conclusion": "failure", "steps": [{"name": step, "conclusion": "failure"}]} for n in names]
+    lines = [f"macOS tests\t{step}\t{line}" for line in log.splitlines()]
+    lines += [f"{n}\t{step}\tFAILED tests/unit/b_test.py::test_b" for n in names[1:]]
+    assert c.classify_jobs(jobs, c.split_log("\n".join(lines)))["macOS tests"] == expected
