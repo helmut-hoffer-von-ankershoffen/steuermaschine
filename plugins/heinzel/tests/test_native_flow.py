@@ -277,6 +277,36 @@ def test_an_agent_seen_first_and_an_issue_linked_later_leave_the_key_alone():
     assert before in {i.key for i in draw(lines, beads).items}
 
 
+def helper(name, branch, minutes=1, **more):
+    return {"id": name, "session": "s", "agent": name, "folder": f"/w/{name}", "branch": branch, "since": NOW - 7200, "seen": NOW - minutes * 60, "repo": "core"} | more
+
+
+def test_a_branch_with_a_helper_on_it_is_a_change_being_built_before_anything_names_it():
+    lines = [core(1, "review", 3, branch="fix/a", title="fix: a"), line("agent", 5, agent="n", branch="feat/chat-add", folder="/w/n")]
+    beads = [flow_kit.issue("aaa11", "Named by its folder", 5, status="in_progress", started_at=flow_kit.iso(flow_kit.ago(4)), metadata={"worktree": "mac:/w/claimed"})]
+    helpers = [helper("shipped", "fix/a"), helper("claimed", "feat/other"), helper("new", "feat/chat-add"), helper("second", "feat/chat-add"),
+               helper("said", "fix/clock", subject="feat(ui): the clock is right again"), helper("paused", "ci/faster", minutes=30),
+               helper("gone", "fix/long-ago", minutes=90), helper("main", "main"), helper("between", "")]
+    answer = draw(lines, beads, agents=helpers)
+    built = {i.key: (i.title, i.kind, i.repo, i.station, i.stuck) for i in answer.items if i.key.startswith("w:")}
+    assert built == {
+        "w:feat/chat-add": ("Chat add", "feature", "core", "building", None),
+        "w:fix/clock": ("the clock is right again", "bug", "core", "building", None),
+        "w:ci/faster": ("Faster", "chore", "core", "building", None),
+    }
+    assert next(i for i in answer.items if i.key == "w:feat/chat-add").since == picture.stamp(NOW - 5 * 3600)  # an agent was first seen there then
+    doing = {w.key: w.doing for w in answer.workers if w.kind == "agent"}
+    assert doing == {"a:shipped": "p:core#1", "a:claimed": "b:aaa11", "a:new": "w:feat/chat-add", "a:second": "w:feat/chat-add", "a:said": "w:fix/clock",
+                     "a:paused": None, "a:main": None, "a:between": None}
+    assert next(s for s in answer.stations if s.id == "building").count == 4
+
+
+def test_a_branch_goes_on_as_its_pull_request():
+    lines = [line("agent", 5, agent="n", branch="feat/chat-add", folder="/w/n"), core(7, "review", 3, branch="feat/chat-add", title="feat: add somebody to a chat")]
+    answer = draw(lines, agents=[helper("n", "feat/chat-add")])
+    assert [(i.key, i.title, [stop.station for stop in i.trail]) for i in answer.items] == [("p:core#7", "add somebody to a chat", ["building", "review"])]
+
+
 def test_the_time_after_a_step_nobody_noted_is_not_counted_as_time_there():
     answer = draw([core(1, "review", 20), core(1, "main", 2)])
     assert next(s for s in answer.stations if s.id == "review").median_minutes is None
