@@ -84,6 +84,10 @@ class Picture:
         self.changes = [c for c in ways if given_up(c) is None]
         self.past = [c for c in ways if given_up(c) is not None]  # they waited too, until then
         self.by_key = {c.key: c for c in self.changes}
+        for row in facts.agents:  # what somebody works on is being built, also before an issue or a pull request names it
+            if facts.now - float(row["seen"]) <= IDLE and self._worked_on(row) is None and (own := found.at_work(row)) is not None and self._goes_on(own):
+                self.changes.append(own)
+                self.by_key[own.key] = own
         self.releasing = {v.repo for v in self.versions if "promoted" in v.steps or v.candidate}
         self.spans = [span for c in self.changes for span in self._spans(c)]
         self.usual = {name: middle(self.spent(name, facts.since, facts.now)) for name in ORDER}
@@ -226,7 +230,7 @@ class Picture:
             title = "Coordinator" if self.f.home and row.get("folder") == self.f.home and not row.get("agent") else "Builder" if building else "Agent"
             out.append(model.Worker(key=f"a:{row['id']}", kind="agent", title=title, place=self.f.place or None, state="busy" if quiet <= BUSY else "idle",
                                     doing=change.key if change is not None and quiet <= BUSY else None, since=stamp(float(row["since"])),
-                                    note=f"on {branch}"[:200] if change is None and branch else None))
+                                    note=f"on {branch}"[:200] if branch and (change is None or quiet > BUSY) else None))
         return out
 
     def _read_machines(self) -> bool:

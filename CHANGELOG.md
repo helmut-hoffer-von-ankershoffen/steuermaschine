@@ -22,6 +22,8 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
 - `sm flow` ties a helper to the change it works on. Each command of a helper starts in the folder of its session again, so `sm flow` put
   many helpers there, on no change at all. Now a helper stays for up to an hour in the worktree a command of it named; a look at main, at
   a scratch folder or at a file of another worktree does not move it.
+  A branch with a helper on it is a change being built, also before an issue or a pull request names it. Its title is its newest commit,
+  else the name of the branch. Until now such a helper stood on no change: on 26 December 25 of 28 did.
 - `sm status --runners` says how much memory a Mac has when it starts no further virtual machine for want of it: "available memory
   6246 MB (floor 8192 MB)". Until now only the floor stood there.
 - `sm status --runners --format json` lists the jobs that wait for one of our own runners as `jobs_waiting`, the oldest first, in the

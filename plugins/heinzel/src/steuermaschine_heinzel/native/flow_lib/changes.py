@@ -1,6 +1,6 @@
 """One change and its way: the lines of the record, the issues and the queue put together (`collect`).
 
-A change is known by its issue, else by its pull request. Its trail has one entry per station it reached, with the time
+A change is known by its issue, else by its pull request, else by the branch an agent works on. Its trail has one entry per station it reached, with the time
 sm knows it there; a step nobody noted is left out, never filled with a guess."""
 
 from __future__ import annotations
@@ -223,11 +223,14 @@ class Collection:
         change.says = str(row.get("says") or change.says)
         change.release = change.release or RELEASE.match(str(row.get("title"))) is not None
         if row.get("title") and not change.bead:
-            change.title = str(row["title"])
-            if (found := SUBJECT.match(change.title)) is not None:
-                change.kind = TITLES.get(found[1]) or ("chore" if found[1] in CHORES else None)
-                change.title = found[2]
+            self._title(change, str(row["title"]))
         self._branch(change, row)
+
+    def _title(self, change: Change, text: str) -> None:
+        change.title = text
+        if (found := SUBJECT.match(text)) is not None:
+            change.kind = TITLES.get(found[1]) or ("chore" if found[1] in CHORES else None)
+            change.title = found[2]
 
     def _branch(self, change: Change, row: Line) -> None:
         branch = str(row.get("branch") or "")
@@ -235,6 +238,19 @@ class Collection:
             change.branch, self.branches[branch] = branch, change
             if (began := self.worked.pop(branch, None)) is not None:
                 change.events.append((began, "building"))
+
+    def at_work(self, agent: Mapping[str, Any]) -> Change | None:
+        """The change an agent makes on a branch that no issue and no pull request names yet; None on main."""
+        branch = str(agent.get("branch") or "")
+        if branch in ("", *TRUNKS):
+            return None
+        kind, _, name = branch.rpartition("/")
+        change = Change(f"w:{branch}", repo=str(agent.get("repo") or ""), branch=branch)
+        self._title(change, str(agent.get("subject") or "") or f"{name[:1].upper()}{name[1:].replace('-', ' ').replace('_', ' ')}")
+        change.kind = TITLES.get(kind) or ("chore" if kind in CHORES else change.kind)
+        change.events.append((self.worked.pop(branch, float(agent["since"])), "building"))
+        self.branches[branch] = change
+        return change
 
     def ship(self, version: Version) -> None:
         """What a version holds is in it, from its cut on; a rejected candidate gives it back to main."""

@@ -7,7 +7,7 @@ import pytest
 from coord_kit import app_runtime
 
 from steuermaschine.testing import invoke
-from steuermaschine_heinzel.native.flow_lib import catch_up, queue_steps, record, seen
+from steuermaschine_heinzel.native.flow_lib import catch_up, places, queue_steps, record, seen
 
 T0 = 1_800_000_000.0
 
@@ -141,6 +141,36 @@ def test_a_helper_is_where_it_works_and_not_where_its_session_began(home, tmp_pa
     assert len({row["branch"] for row in record.lines()}) == 3
     assert place("ls", 9000, agent_id="") == ("feat/session", 9000)  # a session is where it is
     assert place(f"cat {tree}/src/clock.py", 9061, agent_id="") == ("feat/session", 9000)
+
+
+def moves(*rows):
+    return "".join(f"{'a' * 40} {'b' * 40} Mira <mira@example.org> 1700000000 +0100\t{row}\n" for row in rows)
+
+
+@pytest.mark.parametrize(("rows", "said"), [
+    ((), ""),
+    (("checkout: moving from main to fix/clock", "commit: fix(ui): the clock is right", "commit: test: a slow one"), "fix(ui): the clock is right"),
+    (("checkout: moving from main to fix/clock", "commit: docs: how it works", "commit (amend): docs: how the clock works"), "docs: how the clock works"),
+    (("commit: fix: the clock", "commit: feat: a second hand", "commit: test: both"), "fix: the clock"),  # the branch is named for a fix
+    (("commit: feat: a second hand", "commit: test: it moves"), "feat: a second hand"),
+    (("commit: feat: another piece", "checkout: moving from feat/other to fix/clock"), ""),  # that was on the other branch
+    (("commit: fix: the clock", "checkout: moving from fix/clock to main", "commit: feat: no", "checkout: moving from main to fix/clock"), "fix: the clock"),
+    (("commit: fix: the clock", "rebase (start): checkout origin/main", "rebase (finish): returning to refs/heads/fix/clock"), "fix: the clock"),
+])
+def test_what_a_worktree_does_is_said_by_its_newest_commit(home, rows, said):
+    tree = worktree(home)
+    log = home / "repo" / ".git" / "worktrees" / "tree" / "logs"
+    log.mkdir()
+    (log / "HEAD").write_text(moves(*rows))
+    (home / "repo" / ".git" / "config").write_text('[remote "origin"]\n\turl = https://github.com/example-org/heinzel-atlas.git\n')
+    row = {"folder": str(tree), "branch": "fix/clock"}
+    assert places.work(row) == {**row, "repo": "atlas", "subject": said}
+
+
+def test_what_is_no_worktree_on_a_branch_is_left_as_it_is(home):
+    for row in ({"folder": seen.OUTSIDE, "branch": "fix/clock"}, {"folder": str(home), "branch": "main"}, {"folder": str(home), "branch": ""}):
+        assert places.work(row) == row
+    assert places.work({"folder": str(home / "gone"), "branch": "fix/x"}) == {"folder": str(home / "gone"), "branch": "fix/x", "repo": "", "subject": ""}
 
 
 def test_agents_that_go_to_and_fro_do_not_fill_the_record(home):

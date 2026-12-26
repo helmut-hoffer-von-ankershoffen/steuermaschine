@@ -11,7 +11,7 @@ from .. import driver
 from ..flakes_lib import first_try
 from ..measure_lib.sources import day_of
 from ..tasks_lib import export
-from . import at_work, machines, names, record, seen
+from . import at_work, machines, names, places, record, seen
 from .catch_up import _rows, read
 
 DAY = 86400.0
@@ -68,6 +68,6 @@ def load(state: Path, settings: Any, tracker_root: str, now: float, hours: float
     records = settings.get("queue_records_dir")
     return Facts(now=now, hours=hours, lines=record.lines(now - LOOK_BACK - days * DAY), beads=list(found.beads) if found else [], beads_at=found.taken_at if found else None,
                  queue=[{**row, "repo": names.word(str(row.get("repo")))} for row in _rows(read(queue).get("items"))], queue_at=changed(queue),
-                 agents=seen.agents(now, DAY), place=driver.current().this.capitalize(), machines=read(record.folder() / machines.FILE),
+                 agents=[places.work(row) for row in seen.agents(now, DAY)], place=driver.current().this.capitalize(), machines=read(record.folder() / machines.FILE),
                  timer=read(state / "rc-timer.json"), tries=tries(state, metrics.get("first_try"), now - max(hours * 3600 + 7 * DAY, (days + 1) * DAY)),
                  home=str(Path(str(records)).expanduser()) if records else "", at_work=at_work.lines(now - (days + 1) * DAY) if days else [])

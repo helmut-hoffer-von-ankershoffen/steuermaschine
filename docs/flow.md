@@ -66,7 +66,8 @@ Fields may be added. None changes its meaning; a change that breaks a reader get
 - `stations[]`: the eight in order, each with `id`, `title`, `count` (empty when its source could not be read, never 0 then),
   `oldest_minutes`, `median_minutes` (the usual time there, of what left in the window), `median_before` (the same over the seven days
   before) and `left`. A time counts only when both ends are known.
-- `items[]`, at most 200: `key` (stays the same while the change travels), `title`, `station`, `since`, `trail[]` of `{station, at}`, oldest
+- `items[]`, at most 200: `key` (stays the same while the change travels; a branch an agent works on before an issue or a pull request
+  names it has a key of its own, `w:BRANCH`, until then; its title is its newest commit), `title`, `station`, `since`, `trail[]` of `{station, at}`, oldest
   first; the last entry is the present station with the time of `since`. `says` is what the change does in a person's words, at most 140
   characters: the first sentence of the pull request's description as `sm ship` published it, without Markdown and without lines that only
   name other pull requests; else the title of an issue the owner asked for himself. It is left out when there is neither, and when the
