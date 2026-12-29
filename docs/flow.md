@@ -30,7 +30,7 @@ lines about agents, only steps, which are about 1 MB a month. Steps are never dr
 | `folder` | The worktree the work is in, only one that is on this disk; for any other folder `outside a worktree`, never its name. |
 | `version`, `plugin`, `tagged`, `holds` | Of a version: what it holds, as numbers of pull requests, from git at the cut. Empty: nothing. Left out: git could not say it; a later line can. |
 | `members`, `titles` | Of a combined pull request: those it stands for. |
-| `last` | `true`: no release will ever hold this change, main is its end. |
+| `last` | `true`: this change waits for no release, main is its end: of the plugins' repository what changes no plugin, or only the tests of one. |
 | `verdict`, `failed_cut` | `true`: of `accepted` and `rejected`, the verdict of the release tail, or of `rejected` a cut that failed. Without one such a line does not count (see below). |
 | `from` | `backfill`: found later, not written when it happened. |
 

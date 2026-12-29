@@ -182,6 +182,64 @@ def test_a_release_git_cannot_read_is_released_with_unknown_content_and_correcte
     assert catch_up.run(sources(tmp_path, state), [], record.lines()) == []
 
 
+def promoted(rows):
+    return {row["version"]: row.get("holds") for row in rows if row["step"] == "promoted"}
+
+
+@pytest.fixture
+def tool(tmp_path, state):
+    """A tool of its own that releases every merge, as sm does."""
+    tool = Repo(tmp_path / "tool", hzlib.SM)
+    tool.merge("fix: old (#20)", 9)
+    tool.tag("v1.0.0", 8.9)
+    put(state, "status-releases.json", {hzlib.SM: {"rows": [{"tag_name": f"v1.0.{n}", "published_at": iso(ago(8 - n))} for n in range(3)]}})
+    return tool
+
+
+def test_a_release_whose_tag_is_here_before_main_holds_its_changes(tmp_path, state, tool):
+    """A fetch brought v1.0.1 while origin/main here still stood at the release before: it was noted as holding nothing, for ever."""
+    behind = tool.git("rev-parse", "HEAD")
+    tool.merge("fix: only what is open (#21)", 7.2)
+    tool.tag("v1.0.1", 7.1)
+    tool.merge("feat: a number (#22)", 6.2)
+    tool.tag("v1.0.2", 6.1)
+    tool.git("update-ref", "refs/remotes/origin/main", behind)
+    assert promoted(catch_up.run(sources(tmp_path, state, days=2), [str(tool.path)], [])) == {"1.0.0": None, "1.0.1": [21], "1.0.2": [22]}
+
+
+def test_a_release_noted_as_empty_gets_its_changes_and_one_that_is_empty_is_noted_once(tmp_path, state, tool):
+    tool.merge("fix: only what is open (#21)", 7.2)
+    tool.tag("v1.0.1", 7.1)
+    tool.tag("v1.0.2", 6.1)  # nothing new in it
+    noted = [record.line_of("promoted", ago(7), {"repo": "sm", "version": "1.0.1", "holds": []})]
+    new = catch_up.run(sources(tmp_path, state, days=2), [str(tool.path)], noted)
+    assert promoted(new) == {"1.0.0": None, "1.0.1": [21], "1.0.2": []}
+    assert next(v for v in changes.versions([*noted, *new]) if v.version == "1.0.1").holds == [("sm", 21)]
+    assert catch_up.run(sources(tmp_path, state, days=2), [str(tool.path)], [*noted, *new]) == []
+
+
+def test_a_change_of_a_plugins_tests_waits_for_no_release(tmp_path, state, world):
+    """Main is its end, also when the record has it already without that word."""
+    more = Repo(tmp_path / "again", hzlib.PLUGINS)
+    more.merge("fix: old (#30)", 20, "plugins/alpha/a")
+    more.tag("alpha/v1.0.0", 19)
+    sha = more.merge("test(alpha): let it arrive (#31)", 18, "plugins/alpha/tests/browser/walk.mjs")
+    more.merge("fix: alpha tests itself (#32)", 17, "plugins/alpha/src/tests.py")
+    noted = [record.line_of("main", ago(18), {"repo": "plugins", "pr": 31, "sha": sha, "title": "test(alpha): let it arrive"})]
+    look = sources(tmp_path, state, days=2)
+    look.know(noted)
+    clone = holds.Clone(Subprocess(), more.path)
+    found = catch_up.missing(look.merged("plugins", clone), noted)
+    assert {row["pr"]: row.get("last") for row in found} == {30: None, 31: True, 32: None}
+    look.know(found)
+    assert list(look.merged("plugins", clone)) == []
+    whole = changes.Collection([], [*noted, *found])
+    for row in [*noted, *found]:
+        whole.take(row)
+    change = whole.of("plugins", 31)
+    assert change.last and [name for _, name in change.events] == ["main"]
+
+
 def test_a_title_with_a_line_separator_is_written_once(tmp_path, state, world):
     world.merge("fix: two\u2028lines and\x85a third (#21)", 5)
     assert 21 in [row.get("pr") for row in catch_up.run(sources(tmp_path, state), [], record.lines())]

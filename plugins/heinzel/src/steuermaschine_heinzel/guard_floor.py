@@ -254,6 +254,15 @@ def _split(command: str, started_only: bool = False) -> list[list[str]]:
     return out
 
 
+SEARCHES = re.compile(r"\b[ef]?grep\b|\brg\b|\bgit\b[^;&|\n]*\b(?:grep|log)\b")
+SEARCH_ADVICE = "If you only meant to search for this text, use your own search tool, or put the text into a file and use `grep -f FILE`."
+
+
+def advised(command: str, why: str) -> str:
+    """The refusal WHY of COMMAND, with what to do instead when the line holds a search. It changes no decision."""
+    return f"{why} {SEARCH_ADVICE}" if SEARCHES.search(command) else why
+
+
 def programs(words: list[str]) -> list[int]:
     """Indexes of the words that are run as programs: the first, the one after a wrapper (env, exec, nohup, ...) and its
     options, and the one after every `--` (sm gate run -- X, sm lim -- X)."""
@@ -512,5 +521,5 @@ def refusal(command: str) -> str | None:
     for rule in RULES:
         why = rule(command)
         if why:
-            return why
+            return advised(command, why)
     return None

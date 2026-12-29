@@ -127,7 +127,7 @@ def gated(allow_full: bool = False, full: bool = True, timeout: int | None = Non
     the whole environment of the command, instead of this process's."""
 
     def gate(cmd: Sequence[object], cwd: object = None, env: dict[str, str] | None = None) -> tuple[int, str]:
-        gate_lock = lock_of(allow_full)
+        gate_lock = lock_of(allow_full, str(cwd or ""))
         runner = Captured(gate_lock.commands, str(cwd) if cwd else None)
         gate_lock.commands = runner
         if lease is not None:

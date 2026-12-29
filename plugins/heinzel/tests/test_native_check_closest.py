@@ -21,12 +21,23 @@ def test_the_costs_are_cores_tables_of_this_platform(tmp_path):
     assert mac.of("tests/integration/new_test.py") == 60 and mac.minutes(["tests/unit/b_test.py"] * 30) == 1
 
 
+def test_new_files_without_a_number_count_by_their_tests_and_fill_no_command_over_its_limit(tmp_path):
+    """40 new files with about 18 tests each counted as 40 small files: one command of 5 s, cut off after 150 s."""
+    tables(tmp_path, '[linux]\n"unit/a_test.py" = 0.5\n"unit/b_test.py" = 0.5\n"unit/c_test.py" = 9\n"unit/gone_test.py" = 400\n')
+    for name, tests in (("a", 5), ("b", 5), ("c", 30), *((f"new{n}", 18) for n in range(40)), ("small", 1)):
+        (tmp_path / f"tests/unit/{name}_test.py").write_text("".join(f"def test_{n}():\n    ...\n\n" for n in range(tests - 1)) + "class TestX:\n    async def test_last(self): ...\n")
+    costs, new = closest.read(tmp_path, "darwin"), [f"tests/unit/new{n}_test.py" for n in range(40)]
+    assert costs.of(new[0]) == pytest.approx(2 * 18 * 10 / 40) and costs.of("tests/unit/small_test.py") == costs.unit  # a file that is not here has no tests to count
+    found = closest.batches(new, costs)
+    assert [len(batch) for batch in found] == [13, 13, 13, 1] and all(sum(map(costs.of, batch)) <= closest.BATCH_SECONDS * closest.WORKERS for batch in found)
+
+
 @pytest.mark.parametrize("text", [None, "no table [", "linux = 3\n", '[linux]\n"unit/a_test.py" = "much"\n'])
 def test_without_readable_numbers_forty_unit_files_fill_a_command(tmp_path, text):
     if text is not None:
         tables(tmp_path, text)
     costs = closest.read(tmp_path)
-    assert costs.of("tests/unit/a_test.py") == 4.5 and [len(b) for b in closest.batches([f"tests/unit/{n}_test.py" for n in range(90)], costs)] == [40, 40, 10]
+    assert costs.of("tests/unit/a_test.py") == 3 and [len(b) for b in closest.batches([f"tests/unit/{n}_test.py" for n in range(90)], costs)] == [40, 40, 10]
 
 
 def test_the_closest_run_until_the_time_is_full_and_a_long_one_does_not_shut_out_the_short_ones():
@@ -37,7 +48,7 @@ def test_the_closest_run_until_the_time_is_full_and_a_long_one_does_not_shut_out
 
 
 def test_a_command_ends_well_before_its_limit_and_integration_tests_come_last():
-    costs = closest.Costs({"tests/unit/a": 100, "tests/unit/b": 100, "tests/unit/c": 60, "tests/integration/d": 170, "tests/integration/e": 900})
+    costs = closest.Costs({"tests/unit/a": 70, "tests/unit/b": 70, "tests/unit/c": 40, "tests/integration/d": 110, "tests/integration/e": 900})
     files = ["tests/integration/d", "tests/unit/a", "tests/unit/b", "tests/integration/e", "tests/unit/c"]
     assert closest.batches(files, costs) == [["tests/unit/a"], ["tests/unit/b", "tests/unit/c"], ["tests/integration/d"], ["tests/integration/e"]]
     assert closest.batches([], costs) == []

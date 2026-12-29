@@ -26,6 +26,10 @@ SKIPPING = re.compile(r"(^|\s)(--no-verify|--force|--force-with-lease|-f|-n)(\s|
 COMMIT_F = re.compile(r"\s-f\b")
 
 
+SEARCHES = re.compile(r"\b[ef]?grep\b|\brg\b|\bgit\b[^;&|\n]*\b(?:grep|log)\b")
+SEARCH_ADVICE = "If you only meant to search for this text, use your own search tool, or put the text into a file and use `grep -f FILE`."
+
+
 class Unreadable(Exception):
     """The hook input is not the JSON the guard expects."""
 
@@ -53,11 +57,16 @@ def read_command(text: str) -> str:
     return command
 
 
+def advised(command: str, why: str) -> str:
+    """The refusal WHY of COMMAND, with what to do instead when the line holds a search. It changes no decision."""
+    return f"{why} {SEARCH_ADVICE}" if SEARCHES.search(command) else why
+
+
 def git_refusal(command: str) -> str | None:
     """The reason to block a git push or commit that skips hooks or forces, else None."""
     for match in GIT.finditer(command):
         if SKIPPING.search(match.group(0)) and not (match.group(1) == "commit" and COMMIT_F.search(match.group(0))):
-            return GIT_BLOCKED
+            return advised(command, GIT_BLOCKED)
     return None
 
 
@@ -92,7 +101,7 @@ def gated(toks: list[str]) -> bool:
 def heavy_refusal(command: str, cwd: str, marker: str = "HLD.md") -> str | None:
     # old name kept: processes of the retired tools can still run on a machine; they keep their protection
     if any(b in command for b in BANNED) and re.search(r"\b(pytest|hz-gate|sm|python|uv)\b", command):
-        return BANNED_BLOCKED
+        return advised(command, BANNED_BLOCKED)
     if in_management(cwd, marker):
         return None
     for toks in segments(command):
@@ -101,7 +110,7 @@ def heavy_refusal(command: str, cwd: str, marker: str = "HLD.md") -> str | None:
             continue
         heavy = first in HEAVY or (first in RUNNERS and any(Path(t).name in HEAVY for t in toks[1:]))
         if heavy:
-            return HEAVY_BLOCKED
+            return advised(command, HEAVY_BLOCKED)
     return None
 
 

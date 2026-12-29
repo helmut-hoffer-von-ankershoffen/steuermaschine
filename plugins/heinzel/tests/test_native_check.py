@@ -1602,8 +1602,8 @@ def test_selected_integration_batches_keep_every_file_under_the_same_limits(core
             return pytest_report(core, "".join(f'<testcase file="{path}"/>' for path in batch))(argv)
         return "pytest passed"
 
-    # The chosen tests bring their own time: 6 commands, and 13 integration files at 60 worker-seconds each, with 8 others.
-    spent, wall = (120, 600) if route == "exact" else (200, 864)
+    # The chosen tests bring their own time: 8 commands, and 13 integration files at 60 worker-seconds each, with 8 others.
+    spent, wall = (120, 600) if route == "exact" else (200, 881)
     machine.on("pytest -q -n 2 -p no:cacheprovider", run_batch).on("pytest -q -n 4 -p no:cacheprovider", run_batch)
     done = invoke(runtime, args)
     ran = [path for batch in batches for path in batch]
@@ -1614,7 +1614,7 @@ def test_selected_integration_batches_keep_every_file_under_the_same_limits(core
     if outcome == "green":
         found = report(done)
         assert found.ready and receipt and ran == [*unit, *integration]
-        assert len(batches) == unit_batches + 5
+        assert len(batches) == unit_batches + (5 if route == "exact" else 7)
         assert step(found, "tests").data["tests"] == files
     elif outcome == "wall-budget":
         assert done.exit_code == 75 and f"local budget of {wall} s is spent" in json.loads(done.stdout)["error"]
@@ -1713,6 +1713,22 @@ def test_a_test_file_the_run_lock_refuses_is_left_to_ci_by_name_and_never_run(co
     receipt = runtime.providers.store.get_receipt(verdicts.CHECKS, HEAD)
     assert receipt["deferred"] and receipt["requires_full_pr"] and any(locked in item for item in receipt["ci_must_run"])
     assert not any(other in item for item in found.ci_must_run)
+
+
+@pytest.mark.parametrize("changed", ["Makefile", "pyproject.toml"])
+def test_the_whole_unit_suite_runs_here_without_the_test_file_the_run_lock_refuses(core, rt, changed):  # noqa: F811
+    """A change of these files selects everything. The full run named no path, so the lock found the desktop test in it and refused
+    the whole command; no option admits that test on this machine."""
+    locked = "tests/unit/heads/desktop_installation_test.py"
+    machine = checkout(core, **{locked: ""}).on("git diff --name-only", changed).on("scripts/related_tests.py", "ALL\n")
+    (core / "scripts/affected.py").write_text(SELECTOR.replace('"pyproject.toml" in changed', "True"))
+    runtime = rt(machine)
+    found = report(invoke(runtime, ["--format", "json", "check", str(core), "--allow-full"]))
+    assert found.ready and found.receipt and not found.failures, found
+    (suite, _, _), = machine.ran("unit and not perf")
+    assert f"--ignore={locked}" in suite and locked not in suite
+    receipt = runtime.providers.store.get_receipt(verdicts.CHECKS, HEAD)
+    assert receipt["requires_full_pr"] and f"{locked} (the run lock refuses it on this machine)" in receipt["ci_must_run"]
 
 
 # ----------------------------------------------------------------------------- a test command a loaded machine failed
