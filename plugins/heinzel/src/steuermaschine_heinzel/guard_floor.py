@@ -260,7 +260,7 @@ def _split(command: str, started_only: bool = False) -> list[list[str]]:
 GREPS = {"grep", "egrep", "fgrep"}  # none of their options runs a program
 DEFINES = {"alias", "unalias", "hash", "enable", "disable", "eval", "source", "function", "builtin", "autoload", "zmodload", "emulate", "setopt", "unsetopt", "shopt",
            "export", "typeset", "declare", "local", "readonly", "integer", "float", "private", "set", "unset", "let", "read", "getopts", "mapfile", "readarray",
-           "vared", "sysread", "zparseopts", "zstyle", "history", "fc"}
+           "vared", "sysread", "zparseopts", "zstyle", "history", "fc", "getln", "nameref", "jobs"}
 """Words anywhere in another command of the line after which a `grep` may be another program, or its words may be run."""
 LEADS_ON = {".", "trap", "exec", "coproc", "if", "then", "elif", "else", "fi", "while", "until", "do", "done", "for", "foreach", "end", "select", "case", "esac",
             "repeat", "always"}
@@ -269,7 +269,7 @@ BEFORE = {"command", "noglob", "nocorrect", "time", "!", "-"}  # what may stand 
 ASSIGNS = re.compile(r"(\w+)\+?=")
 PLAIN_NAMES = re.compile(r"[A-Za-z]\d?|file|dir|out|name|text|LANG|LC_ALL|NO_COLOR|TZ")
 """The variables that mean nothing to a shell, grep, rg or git; any other may (`path`, `PATH`, `GIT_PAGER`, `RIPGREP_CONFIG_PATH`)."""
-SAID_BEFORE = re.compile(r"\$[^\w\s]*_(?!\w)|EXECUTION_STRING|BASH_COMMAND")
+SAID_BEFORE = re.compile(r"\$[^\w\s]*_(?!\w)|EXECUTION_STRING|BASH_COMMAND|jobtexts")
 """The variables in which a shell keeps the words of the line: `$_` (also `${_}`, `$=_`) is the last word of the command before."""
 READER_OPTIONS = {"head": r".*", "tail": r".*", "wc": r".*", "cut": r".*", "tr": r".*", "cat": r".*", "sort": r"-[bdfghinruV]+|-[kt]\S*|[\d.,]+", "uniq": r"-[cdui]+",
                   "sed": r"-n|[\d,$]+p"}
@@ -277,6 +277,16 @@ READER_OPTIONS = {"head": r".*", "tail": r".*", "wc": r".*", "cut": r".*", "tr":
 SEPARATOR = re.compile(r"&&|\|\||\|&|[;|&\n]")
 SILENT = re.compile(r">(?:&[12](?![\w.-])|[ \t]*/dev/null(?![\w./-]))")  # the redirections that write no file
 EXPANDS = re.compile(r"\$[\w@*?!#{\[=~^+-]")
+ESCAPES = re.compile(r"""'[^']*'|"(?:[^"\\]|\\.)*"|\\.""", re.DOTALL)
+
+
+def _joined(command: str) -> str:
+    """COMMAND without its continued lines, as a shell reads it: a backslash and the newline behind it are nothing, except in single
+    quotes and where the backslash is itself escaped. (shlex keeps that newline in the word: `rg \\` + `--pre=sh` hid its option.)"""
+    def part(found: re.Match[str]) -> str:
+        return found[0] if found[0][0] == "'" else re.sub(r"\\(.)", lambda pair: "" if pair[1] == "\n" else pair[0], found[0], flags=re.DOTALL)
+
+    return ESCAPES.sub(part, command)
 
 
 def _simple_commands(command: str) -> list[tuple[str, str, bool]] | None:
@@ -349,7 +359,7 @@ def _only_prints(text: str) -> bool:
 
 def _may_change_a_search(text: str) -> bool:
     """Whether the command TEXT may make the `grep` beside it another program, or run the words that `grep` was given."""
-    text = re.sub(r"[\\'\"]", "", text.replace("\\\n", ""))  # `\\alias` is alias
+    text = re.sub(r"[\\'\"]", "", text)  # `\\alias` is alias
     words = text.split()
     if DEFINES.intersection(words) or SAID_BEFORE.search(text) or re.search(r"\]\+?=", text):  # `commands[grep]=/bin/sh`
         return True
@@ -368,10 +378,10 @@ def without_searches(command: str) -> str:
     command. A search stays whole, and with it all that was refused, unless it is sure that it and all it hands its lines to
     only print: a plain line (`_simple_commands`), no command beside it that gives `grep` another meaning or takes up
     its words (`_may_change_a_search`), no option that runs a program, and behind it in the pipe only searches and programs that print. Every other command of the line stays as it is."""
-    if not re.search(r"grep|\brg\b|\blog\b", command) or (parts := _simple_commands(command)) is None:
+    if not re.search(r"grep|\brg\b|\blog\b", command) or (parts := _simple_commands(_joined(command))) is None:
         return command
     names = [_search(text, expands) for text, _, expands in parts]
-    if any(not name and _may_change_a_search(text) for (text, _, _), name in zip(parts, names, strict=True)):
+    if not any(names) or any(not name and _may_change_a_search(text) for (text, _, _), name in zip(parts, names, strict=True)):
         return command
     kept, prints = list[str](), True
     for index in range(len(parts) - 1, -1, -1):

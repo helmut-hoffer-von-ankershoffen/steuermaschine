@@ -29,7 +29,8 @@ HARMLESS = [
     f"grep -E 'x|{STASH} |y' notes.md", f'grep -rnE "a|{BEAD} x|b" . 2>&1 | tail -3', f"grep -n '{MK} pr|{MK} pr ' f || echo none",
     f"rg '{DISPATCH}' .", f"grep -c 'a; {STASH} pop' f\ngit status", f"grep -n \"$WHAT|{STASH} \" f", f"grep 'x|{STASH} ' f |& sed -n '1,5p'",
     f"grep -h 'x|{PKILL} y' f | grep -v 'z|{PKILL} y' | cut -c1-80",
-    f"f=notes.md; grep -n 'x|{STASH} ' $f", f"LC_ALL=C sort x; grep 'x|{STASH} ' f", f"echo \"$HOME $_x\"; printf 'a\\n'; grep 'x|{STASH} ' f",
+    f"f=notes.md; grep -n 'x|{STASH} ' $f", f"LC_ALL=C sort x; grep 'x|{STASH} ' f", f"grep -rn \\\n  'x|{STASH} ' \\\n  docs | \\\n  head -n 5",
+    f"echo \"$HOME $_x\"; printf 'a\\n'; grep 'x|{STASH} ' f",
 ]
 
 
@@ -101,6 +102,12 @@ STILL = [
     f"rg --pre '{QUOTED}' x", f"rg --pre='{QUOTED}' x", f"rg --hostname-bin '{QUOTED}' x", f"git grep -O'{QUOTED}' x", f"git grep -nO'{QUOTED}' x",
     f"git grep --open-files-in-pager='{QUOTED}' x", f"git grep --op='{QUOTED}' x", f"rg $OPTIONS '{QUOTED}' x", f"git grep \"$OPTION\" '{QUOTED}' x", f"git log --output=x.sh --format='{QUOTED}'",
     f"git log --outp x.sh --format='{QUOTED}'", f"git -c core.pager='{QUOTED}' log", f"git -c alias.log='!{QUOTED}' log", f"git config alias.x '!{QUOTED}'",
+    # a line goes on behind a backslash: the shell sees neither it nor the newline
+    f"git grep \\\n-O'{QUOTED}' x", f"git grep \\\n--open-files-in-pager='{QUOTED}' x", f"git log -1 \\\n--output=x.sh --format='{QUOTED}'; sh x.sh",
+    f"rg \\\n--pre='{QUOTED}' x f", f"rg --p\\\nre='{QUOTED}' x f", f"rg \"--p\\\nre={QUOTED}\" x f", f"rg \"\\\\\n\" --pre='{QUOTED}' x \"\"",
+    f"grep \"$\\\n({STASH} pop)\" f", f"grep -o '{QUOTED}' f >&1\\\n.sh; sh 1.sh", f"grep -o '{QUOTED}' f >/dev/null\\\n.sh", f"grep x <\\\n<M | sh\n{STASH} pop\nM",
+    f"grep -o '{QUOTED}' f | sort \\\n-o x.sh", f"getln path; grep '{QUOTED}' f", f"nameref x=path; grep '{QUOTED}' f", f"grep f '{QUOTED}' & jobs | sh",
+    f"grep f '{QUOTED}' & sh -c \"$jobtexts\"",
     # not a plain line: the end of a quote cannot be told
     f"grep '{QUOTED} f", f"grep \"{QUOTED} f", f"grep \"$({STASH} pop)\" f", f"grep \"`{STASH} pop`\" f", f"grep $'a\\'; {STASH} pop ; ' f", f"grep \"${{X:-\"{QUOTED}\"}}\" f",
     f"grep x <<< '{QUOTED}' | sh", f"grep x <<M | sh\n{STASH} pop\nM", f"grep x <({STASH} pop)",
