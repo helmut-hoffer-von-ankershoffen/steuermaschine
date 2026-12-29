@@ -60,6 +60,14 @@ def gh_alarms(tmp_path, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _checked_on_linux(monkeypatch):
+    """`sm check` runs each type checker once, as on a runner; the tests of the second run, on a Mac, set the platform themselves."""
+    from steuermaschine_heinzel.native.check_lib import cheap
+
+    monkeypatch.setattr(cheap, "PLATFORM", "linux")
+
+
+@pytest.fixture(autouse=True)
 def _no_local_notification(monkeypatch):
     """No test shows a notification on this machine; the test of the fallback names its own path."""
     from steuermaschine_heinzel.native.queue_lib import stall

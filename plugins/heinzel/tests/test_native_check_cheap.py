@@ -4,6 +4,7 @@ interpreter), the hook's step lines, the plan from the selector's and the hook's
 import contextlib
 import io
 import json
+import re
 import sys
 
 import pytest
@@ -427,6 +428,46 @@ def test_the_type_checks_skip_when_no_changed_file_is_in_scope_and_pass_everythi
     assert cheap.typed_scope(tmp_path, "mypy") is None and cheap.typed_scope(tmp_path, "other") is None
     c, calls = context(tmp_path, {"uv run mypy": (1, "a.py:1: error")}, ["tests/a_test.py"])
     assert cheap.step_types(c).failures[0][0].startswith("mypy failed on the changed files (exit 1)")
+
+
+ONLY_THERE = "import sys\n\nif sys.platform == 'darwin':\n    FLAG: int = 1\nelse:\n    FLAG: int = 'one'\n"  # right on a Mac
+
+
+def test_a_type_error_that_only_linux_shows_is_found_on_a_mac(tmp_path, monkeypatch):
+    """The real mypy (pyright would fetch itself from the net): CI went red after a green check, because a Mac's checker skips
+    the lines of another platform."""
+    import subprocess
+
+    (tmp_path / "a.py").write_text(ONLY_THERE)
+    script = tmp_path / "scripts/scoped_checks.py"
+    script.parent.mkdir()
+    script.write_text(f"""TYPES = '"&mypy={sys.executable} -m mypy --config-file="'\n""")
+    c, calls = context(tmp_path, {}, ["a.py"])
+
+    def gate(argv, cwd=None, env=None):
+        calls.append(" ".join(argv))
+        # the machine of this test may itself be Linux: the first run is told to be a Mac's
+        mac = [] if "--platform" in argv else ["--platform", "darwin"]
+        done = subprocess.run([*argv, *mac], cwd=cwd, capture_output=True, text=True, check=False, timeout=120)
+        return done.returncode, done.stdout + done.stderr
+
+    c.gate = gate
+    assert not cheap.step_types(c).failures  # as before: the Mac's view alone
+    monkeypatch.setattr(cheap, "PLATFORM", "darwin")
+    (why, fix), = cheap.step_types(c).failures
+    assert why.startswith("mypy for Linux failed on the changed files (exit 1)") and "a.py:6" in why and "--platform linux" in fix
+
+
+def test_a_mac_checks_the_types_twice_and_says_so_and_a_red_checker_once(tmp_path, monkeypatch):
+    monkeypatch.setattr(cheap, "PLATFORM", "darwin")
+    (tmp_path / "a.py").write_text("")
+    c, calls = context(tmp_path, {}, ["a.py"])
+    assert cheap.step_types(c).detail.startswith("mypy, mypy for Linux, pyright, pyright for Linux clean over 1 changed Python file(s)")
+    assert [line for line in calls if line.startswith("uv")] == ["uv run mypy a.py", "uv run mypy --platform linux --cache-dir .mypy_cache/linux a.py",
+                                                                 "uv run pyright a.py", "uv run pyright --pythonplatform Linux a.py"]
+    c, calls = context(tmp_path, {"uv run mypy": (1, "a.py:1: error"), "--pythonplatform": (124, "")}, ["a.py"])
+    assert [re.split("[:;]", why)[0] for why, _ in cheap.step_types(c).failures] == ["mypy failed on the changed files (exit 1)", "pyright for Linux ran out of time (exit 124)"]
+    assert cheap.type_runs("other", ["x"]) == [("other", ["x"])]
 
 
 def _git_tree(tmp_path, tracked, changed):

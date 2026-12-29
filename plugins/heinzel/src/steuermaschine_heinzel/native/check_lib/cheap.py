@@ -22,7 +22,7 @@ first, so a loaded machine whose budget (120 s) ends early has still run the glo
               (scripts/sync_template.py --check) and the import contracts (`uv run lint-imports`), each when a path it reads changed
   standards   the repository-wide standards tests
   docs        the hook's document steps when documents or the site's tooling changed
-  types       the hook's type checks over the changed Python files only (never the whole project), when the change is not
+  types       the hook's type checks over the changed Python files only (never the whole project), on a Mac also as on Linux, when the change is not
               web, desktop, plugins or documents only; no slot or a timeout fails (never skipped)
   web         the hook's web steps when web files changed: lint, generated client, types, the selected Vitest files
   tests       the selector's tests of the changed paths
@@ -42,6 +42,7 @@ import json
 import re
 import shlex
 import shutil
+import sys
 import tempfile
 import tomllib
 import xml.etree.ElementTree as ET
@@ -884,6 +885,18 @@ def typed_scope(wt: Path, name: str) -> list[str] | None:
     return [str(path).rstrip("/") for path in paths] if isinstance(paths, list) and paths else None
 
 
+PLATFORM = sys.platform  # a test replaces it
+FOR_LINUX = {"mypy": ["--platform", "linux", "--cache-dir", ".mypy_cache/linux"], "pyright": ["--pythonplatform", "Linux"]}
+"""What has a type checker judge the code as on Linux, where CI runs it. mypy gets a cache of its own: it drops a cache made for another platform."""
+
+
+def type_runs(name: str, cmd: list[str]) -> list[tuple[str, list[str]]]:
+    """The runs of one type checker, each with its name: as on this machine and, where that is no Linux, once more as on Linux. What
+    is there on one of them only (`os.setns`, a branch on `sys.platform`) is an error, or an ignore too many, on the other."""
+    more = FOR_LINUX.get(name)
+    return [(name, cmd), *([(f"{name} for Linux", [*cmd, *more])] if more and not PLATFORM.startswith("linux") else [])]
+
+
 def in_scope(files: list[str], scope: list[str] | None) -> list[str]:
     """The files inside the checker's own scope: passed by name, a file outside it would be checked anyway."""
     if scope is None:
@@ -892,7 +905,7 @@ def in_scope(files: list[str], scope: list[str] | None) -> list[str]:
 
 
 def step_types(c: Ctx) -> Step:
-    """The hook's type checks over the changed Python files only (PR CI's lint job runs them over the whole project:
+    """The hook's type checks over the changed Python files only, on a Mac also as on Linux (PR CI's lint job runs them over the whole project:
     an owner decision, 2026-11-21). A gating step: a command with no slot (75) or at its time limit (124) FAILS, so a busy
     machine never yields a green receipt with the type checks unrun."""
     s = Step("types")
@@ -912,16 +925,19 @@ def step_types(c: Ctx) -> Step:
         scoped = in_scope(files, typed_scope(c.wt, name))
         if not scoped:
             continue  # nothing it would check over the project changed: it checks none of these files either
-        checked.append(name)
         typed.update(scoped)
-        rc, out = c.gate([*cmd, *scoped], cwd=c.wt)
-        if rc in (75, TIMED_OUT):
-            s.fail(f"{name} {'got no slot' if rc == 75 else 'ran out of time'} (exit {rc}): the type check did not run",
-                   NO_SLOT if rc == 75 else "run sm check again when the machine is less busy; a type check that did not run is never a pass")
-        elif rc != 0:
-            log = c.log(name, out)
-            s.fail(f"{name} failed on the changed files (exit {rc}){'; log ' + log if log else ''}\n{head.tail(out)}",
-                   f"fix the reported errors (`{' '.join([*cmd, *scoped])}` reproduces; pyright reportPrivateUsage: no access to a `_name` of another module)")
+        for label, argv in type_runs(name, cmd):
+            checked.append(label)
+            rc, out = c.gate([*argv, *scoped], cwd=c.wt)
+            if rc in (75, TIMED_OUT):
+                s.fail(f"{label} {'got no slot' if rc == 75 else 'ran out of time'} (exit {rc}): the type check did not run",
+                       NO_SLOT if rc == 75 else "run sm check again when the machine is less busy; a type check that did not run is never a pass")
+            elif rc != 0:
+                log = c.log(label.replace(" ", "-"), out)
+                s.fail(f"{label} failed on the changed files (exit {rc}){'; log ' + log if log else ''}\n{head.tail(out)}",
+                       f"fix the reported errors (`{' '.join([*argv, *scoped])}` reproduces; pyright reportPrivateUsage: no access to a `_name` of another module)")
+            if rc != 0:
+                break  # as on Linux it would mostly say the same again; the next run says what only Linux shows
     if s.status != FAIL and not checked:
         s.detail = f"no changed Python file is in the type checkers' configured scope ({len(files)} outside it): nothing to type-check here"
     elif s.status != FAIL:
