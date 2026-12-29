@@ -144,10 +144,12 @@ def recipe_digest(settings: Mapping) -> str:
     return hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()
 
 
-def lock_of(allow_full: bool = False) -> RunLock:
+def lock_of(allow_full: bool = False, cwd: str = "") -> RunLock:
+    """The run lock with this call's settings. CWD: where the command will run, when that is not the directory of this process: the
+    desktop tests a folder holds are looked for there."""
     rt = runtime()
     table, commands, clock = rt.settings, rt.providers.commands, rt.providers.clock
-    return RunLock(with_focus(policy(table, commands, clock, allow_full, os.getcwd()), rt.providers.store), commands, clock,
+    return RunLock(with_focus(policy(table, commands, clock, allow_full, cwd or os.getcwd()), rt.providers.store), commands, clock,
                    load=lambda: start_load(table, commands), say=rt.say)
 
 

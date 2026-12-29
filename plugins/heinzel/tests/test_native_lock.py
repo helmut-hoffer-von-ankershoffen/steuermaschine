@@ -320,7 +320,7 @@ def test_check_gates_its_commands_as_fast_runs_with_a_bound_and_a_preflight_as_f
         def __init__(self, *args):
             self.output = ""
 
-    monkeypatch.setattr(preflight, "lock_of", lambda allow_full=False: type("L", (Fake,), {"commands": object()})())
+    monkeypatch.setattr(preflight, "lock_of", lambda allow_full=False, cwd="": type("L", (Fake,), {"commands": object()})())
     monkeypatch.setattr(preflight, "Captured", Runner)
     preflight.gated(False, False, check_lib.cheap.FAST_SECONDS)(["uv", "lock", "--check"], cwd=tmp_path)
     preflight.gated()(["make", "lint"], cwd=tmp_path)

@@ -811,7 +811,9 @@ def step_tests(c: Ctx) -> Step:
         c.ci.append("the whole unit suite")
         s.warn(f"{c.plan.narrowed}: the whole unit suite runs on PR CI, not here (a full local run is the coordinator's call: sm check --full)")
     elif whole:
-        rc, out = c.gate(head.UNIT_SUITE, cwd=c.wt)
+        inside = refuse.desktop_files(head.UNIT_SUITE, c.wt)
+        defer_locked(c, s, inside)  # one such file in it, and the run lock refuses the whole suite
+        rc, out = c.gate([*head.UNIT_SUITE, *(f"--ignore={path}" for path in inside)], cwd=c.wt)
         if rc != 0:
             outcome = "got no slot (exit 75 = WAIT)" if rc == 75 else f"was refused or failed (exit {rc})"
             s.fail(f"{c.plan.narrowed}; it {outcome}; log {c.log("unit-suite", out)}\n{head.tail(out)}",

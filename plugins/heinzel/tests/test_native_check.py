@@ -1715,6 +1715,22 @@ def test_a_test_file_the_run_lock_refuses_is_left_to_ci_by_name_and_never_run(co
     assert not any(other in item for item in found.ci_must_run)
 
 
+@pytest.mark.parametrize("changed", ["Makefile", "pyproject.toml"])
+def test_the_whole_unit_suite_runs_here_without_the_test_file_the_run_lock_refuses(core, rt, changed):  # noqa: F811
+    """A change of these files selects everything. The full run named no path, so the lock found the desktop test in it and refused
+    the whole command; no option admits that test on this machine."""
+    locked = "tests/unit/heads/desktop_installation_test.py"
+    machine = checkout(core, **{locked: ""}).on("git diff --name-only", changed).on("scripts/related_tests.py", "ALL\n")
+    (core / "scripts/affected.py").write_text(SELECTOR.replace('"pyproject.toml" in changed', "True"))
+    runtime = rt(machine)
+    found = report(invoke(runtime, ["--format", "json", "check", str(core), "--allow-full"]))
+    assert found.ready and found.receipt and not found.failures, found
+    (suite, _, _), = machine.ran("unit and not perf")
+    assert f"--ignore={locked}" in suite and locked not in suite
+    receipt = runtime.providers.store.get_receipt(verdicts.CHECKS, HEAD)
+    assert receipt["requires_full_pr"] and f"{locked} (the run lock refuses it on this machine)" in receipt["ci_must_run"]
+
+
 # ----------------------------------------------------------------------------- a test command a loaded machine failed
 def test_a_repeat_names_rerun_flaky_and_that_flag_runs_the_failed_tests_once_more_with_the_reason_in_the_receipt(core, rt):  # noqa: F811
     """Builders were stuck: load 45 failed a selected test at its five-second timeout, the run lock then refused the same
