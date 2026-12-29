@@ -68,7 +68,8 @@ class Known:
     def add(self, row: Line) -> bool:
         """Take ROW in; False when it is there already."""
         step = "main, named" if row["step"] == "main" and row.get("title") else str(row["step"])  # git names what the queue merged
-        step += ", held" if step == "promoted" and "holds" in row else ""  # and says later what it could not say at first
+        step += ", last" if row["step"] == "main" and row.get("last") else ""
+        step += ", held" if step == "promoted" and row.get("holds") else ""  # and says later what it could not say at first
         key = (step, subject(row))
         times = self.times.setdefault(key, [])
         if (row["step"] in ONCE and times) or any(abs(at - row["at"]) <= SAME for at in times):
@@ -128,7 +129,9 @@ class Sources:
         for row in rows:
             if row["step"] == "main" and row.get("title"):
                 self.known.add(("main", row.get("repo"), row.get("pr")))
-            elif row["step"] in ("cut", "promoted") and "holds" in row:
+                if row.get("last"):
+                    self.known.add(("last", row.get("repo"), row.get("pr")))
+            elif row.get("holds") or (row["step"] == "cut" and "holds" in row):  # a release that is said to hold nothing is looked at again
                 self.known.add(("version", row.get("repo"), row.get("plugin") or "", row.get("version")))
 
     def repository(self, name: str, clone: holds.Clone) -> Iterator[Line]:
@@ -170,13 +173,14 @@ class Sources:
     # -- git
     def merged(self, name: str, clone: holds.Clone) -> Iterator[Line]:
         beads = {(names.word(str(r.get("repo"))), str(r.get("pr"))): r.get("bead") for r in _rows(read(self.state / "queue.json").get("items"))}
-        # where every plugin has releases of its own, a change to none of them (tools, CI) is never in one: main is its end
-        shipped = {c.sha for c in clone.merged(self.since, "plugins")} if any(t.plugin for t in clone.tags()) else None
+        # where every plugin has releases of its own, a change to none of them (tools, CI, a plugin's tests) waits for none: main is its end
+        shipped = {c.sha for c in clone.merged(self.since, *holds.SHIPPED)} if any(t.plugin for t in clone.tags()) else None
         for found in clone.merged(self.since):
-            if found.pr is not None and ("main", name, found.pr) not in self.known:
+            last = shipped is not None and found.sha not in shipped
+            if found.pr is not None and ("last" if last else "main", name, found.pr) not in self.known:
                 yield record.line_of("main", found.at, {"repo": name, "pr": found.pr, "sha": found.sha, "title": found.title, "members": list(found.members),
                                                         "titles": clone.titles(found),
-                                                        "last": (shipped is not None and found.sha not in shipped) or None,
+                                                        "last": last or None,
                                                         "bead": beads.get((name, str(found.pr)))})
 
     def versions(self, name: str, clone: holds.Clone) -> Iterator[Line]:

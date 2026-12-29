@@ -20,6 +20,7 @@ MEMBER = re.compile(r"Combines #(\d+) (.+)")
 PLAIN = re.compile(r"^v(\d+)\.(\d+)\.(\d+)(?:rc(\d+))?$")
 PLUGIN = re.compile(r"^(?P<name>[a-z0-9-]+)/v(?P<version>\d+(?:\.\d+)+\w*)$")
 GIT_SECONDS = 20.0  # for one answer of git
+SHIPPED = ("plugins", ":(exclude,glob)plugins/*/tests/**")  # what a plugin's release can hold: its folder, but not the tests of it
 MOST = 400  # commits of one version: more than that is a mistake in the numbers, not a release
 
 
@@ -131,8 +132,13 @@ class Clone:
         return [Tag(row[0], row[2] or row[1], float(row[3])) for row in rows if len(row) == 4 and row[3].isdigit()]
 
     def base(self, sha: str) -> str:
-        """The commit of main a version is made of: its release commit may stand on a branch of its own."""
-        return (self.git("merge-base", sha, self.main) or "").strip()
+        """The commit of main a version is made of: its release commit may stand on a branch of its own. A fetch can bring a tag
+        before it brings main here: then changes stand between the newest commit of main known here and the tag, and the tag
+        itself is the answer. Without this, a version made in that minute was noted for good as holding nothing."""
+        found = (self.git("merge-base", sha, self.main) or "").strip()
+        if found in ("", sha) or found != (self.git("rev-parse", self.main) or "").strip():
+            return found
+        return sha if any(c.pr is not None and not RELEASE.match(c.title) for c in self.log(f"{found}..{sha}") or []) else found
 
     def log(self, *args: str) -> list[Commit] | None:
         out = self.git("log", "--first-parent", "--format=%H%x00%ct%x00%s", *args)
@@ -140,9 +146,9 @@ class Clone:
             return None
         return [commit(*row) for line in out.split("\n") if len(row := line.split(NUL)) == 3]
 
-    def merged(self, since: float, folder: str = "") -> list[Commit]:
-        """What came to main since SINCE, newest first; with FOLDER only what changed something in it."""
-        return self.log(f"--since=@{int(since)}", self.main, *(["--", folder] if folder else [])) or []
+    def merged(self, since: float, *paths: str) -> list[Commit]:
+        """What came to main since SINCE, newest first; with PATHS (pathspecs of git) only what changed something there."""
+        return self.log(f"--since=@{int(since)}", self.main, *(["--", *paths] if paths else [])) or []
 
     def titles(self, combined: Commit) -> dict[str, str]:
         """{number: title} of the members of a COMBINED pull request, from the text of its commit."""
