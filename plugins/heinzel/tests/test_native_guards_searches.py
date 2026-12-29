@@ -29,6 +29,7 @@ HARMLESS = [
     f"grep -E 'x|{STASH} |y' notes.md", f'grep -rnE "a|{BEAD} x|b" . 2>&1 | tail -3', f"grep -n '{MK} pr|{MK} pr ' f || echo none",
     f"rg '{DISPATCH}' .", f"grep -c 'a; {STASH} pop' f\ngit status", f"grep -n \"$WHAT|{STASH} \" f", f"grep 'x|{STASH} ' f |& sed -n '1,5p'",
     f"grep -h 'x|{PKILL} y' f | grep -v 'z|{PKILL} y' | cut -c1-80",
+    f"f=notes.md; grep -n 'x|{STASH} ' $f", f"LC_ALL=C sort x; grep 'x|{STASH} ' f", f"echo \"$HOME $_x\"; printf 'a\\n'; grep 'x|{STASH} ' f",
 ]
 
 
@@ -87,6 +88,15 @@ STILL = [
     # the word is another program here
     f"alias grep='bash -c'\ngrep '{QUOTED}'", f"grep() {{ sh -c \"$1\"; }}; grep '{QUOTED}'", f"PATH=/x grep '{QUOTED}'", f"export PATH=/x; grep '{QUOTED}' f", f"/x/grep '{QUOTED}' f",
     f"\\alias grep='bash -c'\ngrep '{QUOTED}'", f"x=1 command alias grep='bash -c'\ngrep '{QUOTED}'", f"hash -p /bin/sh grep;grep '{QUOTED}'", f"grepx '{QUOTED}' f",
+    f"path=/x; grep '{QUOTED}' f", f"path+=/x\ngrep '{QUOTED}' f", f"path[1]=/x; grep '{QUOTED}' f", f"path[1 + 0]=/x; grep '{QUOTED}' f", f"pa\\\nth=/x; grep '{QUOTED}' f",
+    f"path\\\n=/x; grep '{QUOTED}' f", f"commands[grep]=/bin/sh; grep '{QUOTED}' f", f"aliases[grep]='sh -c'\ngrep '{QUOTED}'", f"functions[grep]='sh -c $1'; grep '{QUOTED}'",
+    f"galiases[f]=x; grep '{QUOTED}' f", f"typeset -a path=/x; grep '{QUOTED}' f", f"printf -v path /x; grep '{QUOTED}' f", f"print -v path /x; grep '{QUOTED}' f",
+    f"read path < x; grep '{QUOTED}' f", f"set -A path /x; grep '{QUOTED}' f", f"x=path=/x; export $x; grep '{QUOTED}' f", f"y=export; x=path=/x; $y $x; grep '{QUOTED}' f",
+    f"command . ./x.sh; grep '{QUOTED}' f", f"RIPGREP_CONFIG_PATH=x; rg '{QUOTED}' f", f"o=--pre=sh; rg $=o '{QUOTED}' f", f"GIT_PAGER=sh; git log --grep '{QUOTED}'",
+    # another command takes up the words of the search
+    f"grep f '{QUOTED}'; sh -c \"$_\"", f"grep -q f '{QUOTED}' && bash -c \"$_\"", f"grep f '{QUOTED}'; $_", f"grep f '{QUOTED}'\nsh -c $_", f"grep f '{QUOTED}'; sh -c \"${{_}}\"",
+    f"grep f '{QUOTED}'; sh -c ${{_}}", f"grep f '{QUOTED}'; $=_", f"grep f '{QUOTED}'; sh -c \"$_[1,-1]\"", f"grep f '{QUOTED}'; x=$_; sh -c $x", f"grep f '{QUOTED}'; echo $_ | sh",
+    f"grep f '{QUOTED}'; sh -c $\\\n_", f"grep f '{QUOTED}'; sh -c \"$ZSH_EXECUTION_STRING[9,30]\"",
     # the search has an option that runs a program or writes a file
     f"rg --pre '{QUOTED}' x", f"rg --pre='{QUOTED}' x", f"rg --hostname-bin '{QUOTED}' x", f"git grep -O'{QUOTED}' x", f"git grep -nO'{QUOTED}' x",
     f"git grep --open-files-in-pager='{QUOTED}' x", f"git grep --op='{QUOTED}' x", f"rg $OPTIONS '{QUOTED}' x", f"git grep \"$OPTION\" '{QUOTED}' x", f"git log --output=x.sh --format='{QUOTED}'",

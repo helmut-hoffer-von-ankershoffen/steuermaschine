@@ -314,8 +314,9 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
 - `sm check` splits new test files, for which Core has no measured time yet, over more commands: up to 40 of them went into one, which was
   cut off after 150 s. On a Mac it runs mypy and pyright a second time as on Linux, so what only CI's Linux shows is found before the push.
   A full run leaves the desktop test to CI by name; the run lock refused the whole suite for it.
-- The command guard lets a `grep`, `rg`, `git grep` or `git log` look for a refused command, where it is sure that the search only prints.
-  All it refused beside, behind or around a search it still refuses.
+- The command guard lets a `grep`, `rg`, `git grep` or `git log` look for a refused command, but only on a plain line. It still refuses
+  such a search in a loop, behind `time` or `xargs`, in `$(...)`, below a comment, with `{a,b}`, written to a file, piped to a program
+  other than a simple reader like `head` or `sort`, or beside a command that may change what `grep` is or take up its words (`$_`).
 - The queue puts green pull requests of Core into one batch again, and brings a branch up to date again. GitHub refuses a noreply address in its
   call for a merge into a branch, so every batch failed with "Unverified email address" and each pull request was tested once more alone.
   sm now works the merge out itself and writes the commit with its author named; a private address can't get into it.
