@@ -5,10 +5,15 @@ tests/integration/lane_costs.toml hold the worker-seconds of each file (the sum 
 2026 the limit was 40 files, whatever they took, and above it only the tests of the changed module ran. Replayed on 25
 faults that a unit or integration test had shown in CI, that rule chooses the red test of 12 and this one of 23. On a
 Mac at least 11 and 19 of them are red; three show only on Linux (25 December 2026).
+
+A file Core has no number for yet counts by its tests, at twice what a test of the listed files costs on average. As in Core's
+lanes, it counted as the median file until 29 December 2026: 40 new files with 700 tests stood for 5 s, ran in one command, and
+were cut off at its limit seven times in one day on a good branch.
 """
 
 from __future__ import annotations
 
+import re
 import statistics
 import sys
 import tomllib
@@ -18,22 +23,42 @@ from pathlib import Path
 
 WORKERS = 4  # what a fast slot gives one pytest run
 SECONDS = 300.0  # the selected tests may take this long by their recorded costs, on WORKERS workers
-BATCH_SECONDS = 45.0  # one command of them: a machine three times slower still ends it before cheap.FAST_SECONDS
+BATCH_SECONDS = 30.0  # one command of them: a machine four times slower still ends it before cheap.FAST_SECONDS
 BATCH_FILES = 40
 START_SECONDS = 10.0  # what each command costs beside its tests: start, imports, collection
+INTEGRATION = 60.0  # worker-seconds of an integration file without a number: it may start real processes and installations
+UNSURE = 2.0  # so much room gets a file whose cost is only counted: those of 26 December took 3 to 4 times it on a busy Mac
 TABLES = ("unit", "integration")
+TEST = re.compile(r"^[ \t]*(?:async[ \t]+)?def test_", re.MULTILINE)
+
+
+def tests_in(path: Path) -> int:
+    """How many test functions the file at PATH has; 0 when it cannot be read."""
+    try:
+        return len(TEST.findall(path.read_text(encoding="utf-8", errors="replace")))
+    except OSError:
+        return 0
 
 
 @dataclass(frozen=True)
 class Costs:
-    """Worker-seconds of Core's test files. A unit file without a number counts as the median, as in Core's lanes; an
-    integration file without one as a third of a command, since it may start real processes and installations."""
+    """Worker-seconds of Core's test files. A unit file without a number counts by its tests, and at least as the median; an
+    integration file without one as INTEGRATION."""
 
     known: dict[str, float] = field(default_factory=dict)
     unit: float = BATCH_SECONDS * WORKERS / BATCH_FILES
+    test: float = 0.0  # what one test of the listed unit files costs on average
+    root: Path = Path()  # the checkout the files are in
+    counted: dict[str, float] = field(default_factory=dict)  # the files without a number that were read once
 
     def of(self, file: str) -> float:
-        return self.known.get(file, BATCH_SECONDS * WORKERS / 3 if file.startswith("tests/integration/") else self.unit)
+        if (cost := self.known.get(file)) is not None:
+            return cost
+        if file.startswith("tests/integration/"):
+            return INTEGRATION
+        if file not in self.counted:
+            self.counted[file] = max(self.unit, UNSURE * self.test * tests_in(self.root / file) if self.test else 0.0)
+        return self.counted[file]
 
     def minutes(self, files: Collection[str]) -> float:
         """The wall time of FILES on WORKERS workers."""
@@ -51,8 +76,12 @@ def read(wt: Path, platform: str = sys.platform) -> Costs:
         rows = table.get("macos" if platform == "darwin" else "linux") or table.get("linux")
         if isinstance(rows, dict):
             known |= {f"tests/{name}": float(cost) for name, cost in rows.items() if isinstance(cost, int | float) and not isinstance(cost, bool) and cost >= 0}
-    units = [cost for name, cost in known.items() if name.startswith("tests/unit/")]
-    return Costs(known, statistics.median(units)) if units else Costs(known)
+    units = {name: cost for name, cost in known.items() if name.startswith("tests/unit/")}
+    if not units:
+        return Costs(known, root=wt)
+    counts = {name: count for name in units if (count := tests_in(wt / name))}
+    each = sum(units[name] for name in counts) / sum(counts.values()) if counts else 0.0
+    return Costs(known, statistics.median(units.values()), each, wt)
 
 
 def fitting(files: Sequence[str], costs: Costs, always: Collection[str] = ()) -> tuple[list[str], list[str]]:

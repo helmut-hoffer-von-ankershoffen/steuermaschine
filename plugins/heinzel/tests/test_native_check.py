@@ -1602,8 +1602,8 @@ def test_selected_integration_batches_keep_every_file_under_the_same_limits(core
             return pytest_report(core, "".join(f'<testcase file="{path}"/>' for path in batch))(argv)
         return "pytest passed"
 
-    # The chosen tests bring their own time: 6 commands, and 13 integration files at 60 worker-seconds each, with 8 others.
-    spent, wall = (120, 600) if route == "exact" else (200, 864)
+    # The chosen tests bring their own time: 8 commands, and 13 integration files at 60 worker-seconds each, with 8 others.
+    spent, wall = (120, 600) if route == "exact" else (200, 881)
     machine.on("pytest -q -n 2 -p no:cacheprovider", run_batch).on("pytest -q -n 4 -p no:cacheprovider", run_batch)
     done = invoke(runtime, args)
     ran = [path for batch in batches for path in batch]
@@ -1614,7 +1614,7 @@ def test_selected_integration_batches_keep_every_file_under_the_same_limits(core
     if outcome == "green":
         found = report(done)
         assert found.ready and receipt and ran == [*unit, *integration]
-        assert len(batches) == unit_batches + 5
+        assert len(batches) == unit_batches + (5 if route == "exact" else 7)
         assert step(found, "tests").data["tests"] == files
     elif outcome == "wall-budget":
         assert done.exit_code == 75 and f"local budget of {wall} s is spent" in json.loads(done.stdout)["error"]
