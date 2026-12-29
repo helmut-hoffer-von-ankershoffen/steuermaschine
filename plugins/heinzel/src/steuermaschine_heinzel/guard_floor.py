@@ -26,9 +26,6 @@ The floor is:
   have ended, for the seconds of the switch, and removes it after it. A file whose pid is gone, or was reused by a process that
   started after the file was written, is stale and ignored.
 
-What a search looks for is no command: `without_searches` takes the words of a `grep` (rg, git grep, git log) out of the line
-before any rule reads it, where it is sure that the search only prints.
-
 `FULL` names the full rule set that `sm-guard` tries as well; when it cannot load, the floor alone decides.
 """
 
@@ -257,139 +254,13 @@ def _split(command: str, started_only: bool = False) -> list[list[str]]:
     return out
 
 
-GREPS = {"grep", "egrep", "fgrep"}  # none of their options runs a program
-DEFINES = {"alias", "unalias", "hash", "enable", "disable", "eval", "source", "function", "builtin", "autoload", "zmodload", "emulate", "setopt", "unsetopt", "shopt",
-           "export", "typeset", "declare", "local", "readonly", "integer", "float", "private", "set", "unset", "let", "read", "getopts", "mapfile", "readarray",
-           "vared", "sysread", "zparseopts", "zstyle", "history", "fc", "getln", "nameref", "jobs"}
-"""Words anywhere in another command of the line after which a `grep` may be another program, or its words may be run."""
-LEADS_ON = {".", "trap", "exec", "coproc", "if", "then", "elif", "else", "fi", "while", "until", "do", "done", "for", "foreach", "end", "select", "case", "esac",
-            "repeat", "always"}
-"""Words at the start of a command with which the output of a `grep` may go where the line does not show it."""
-BEFORE = {"command", "noglob", "nocorrect", "time", "!", "-"}  # what may stand before the first word of a command
-ASSIGNS = re.compile(r"(\w+)\+?=")
-PLAIN_NAMES = re.compile(r"[A-Za-z]\d?|file|dir|out|name|text|LANG|LC_ALL|NO_COLOR|TZ")
-"""The variables that mean nothing to a shell, grep, rg or git; any other may (`path`, `PATH`, `GIT_PAGER`, `RIPGREP_CONFIG_PATH`)."""
-SAID_BEFORE = re.compile(r"\$[^\w\s]*_(?!\w)|EXECUTION_STRING|BASH_COMMAND|jobtexts")
-"""The variables in which a shell keeps the words of the line: `$_` (also `${_}`, `$=_`) is the last word of the command before."""
-READER_OPTIONS = {"head": r".*", "tail": r".*", "wc": r".*", "cut": r".*", "tr": r".*", "cat": r".*", "sort": r"-[bdfghinruV]+|-[kt]\S*|[\d.,]+", "uniq": r"-[cdui]+",
-                  "sed": r"-n|[\d,$]+p"}
-"""The programs that only print what a search hands them, and the arguments with which they do nothing else (`sort -o FILE` writes)."""
-SEPARATOR = re.compile(r"&&|\|\||\|&|[;|&\n]")
-SILENT = re.compile(r">(?:&[12](?![\w.-])|[ \t]*/dev/null(?![\w./-]))")  # the redirections that write no file
-EXPANDS = re.compile(r"\$[\w@*?!#{\[=~^+-]")
-ESCAPES = re.compile(r"""'[^']*'|"(?:[^"\\]|\\.)*"|\\.""", re.DOTALL)
+SEARCHES = re.compile(r"\b[ef]?grep\b|\brg\b|\bgit\b[^;&|\n]*\b(?:grep|log)\b")
+SEARCH_ADVICE = "If you only meant to search for this text, use your own search tool, or put the text into a file and use `grep -f FILE`."
 
 
-def _joined(command: str) -> str:
-    """COMMAND without its continued lines, as a shell reads it: a backslash and the newline behind it are nothing, except in single
-    quotes and where the backslash is itself escaped. (shlex keeps that newline in the word: `rg \\` + `--pre=sh` hid its option.)"""
-    def part(found: re.Match[str]) -> str:
-        return found[0] if found[0][0] == "'" else re.sub(r"\\(.)", lambda pair: "" if pair[1] == "\n" else pair[0], found[0], flags=re.DOTALL)
-
-    return ESCAPES.sub(part, command)
-
-
-def _simple_commands(command: str) -> list[tuple[str, str, bool]] | None:
-    """The commands of a plain line, each as (text, the separator after it, whether a variable is in it); None unless the line is
-    plain: every quote ends, and there is no substitution, group, here-document, comment and no redirection that writes a file."""
-    found, begin, at, expands = list[tuple[str, str, bool]](), 0, 0, False
-    while at < len(command):
-        char = command[at]
-        if char == "\\":
-            at += 2
-        elif char == "'":
-            if (end := command.find("'", at + 1)) < 0:
-                return None
-            at = end + 1
-        elif char == '"':
-            at += 1
-            while at < len(command) and command[at] != '"':
-                if command[at] == "`" or command.startswith(("$(", "${"), at):
-                    return None
-                expands = expands or EXPANDS.match(command, at) is not None
-                at += 2 if command[at] == "\\" else 1
-            if at >= len(command):
-                return None
-            at += 1
-        elif char in "`(){}" or command.startswith(("$'", '$"', "<<", "<&", "<>"), at) or (char == "#" and (at == 0 or command[at - 1] in " \t\n;&|")):
-            return None
-        elif char == ">" or command.startswith("&>", at):
-            if (silent := SILENT.match(command, at + (char == "&"))) is None:
-                return None
-            at = silent.end()
-        elif separator := SEPARATOR.match(command, at):
-            found.append((command[begin:at], separator[0], expands))
-            begin = at = separator.end()
-            expands = False
-        else:
-            expands = expands or EXPANDS.match(command, at) is not None
-            at += 1
-    return [*found, (command[begin:], "", expands)]
-
-
-def _search(text: str, expands: bool) -> str:
-    """The name of the search TEXT is, when no word of it can make it run a program or write a file; else ""."""
-    try:
-        words = shlex.split(text)
-    except ValueError:
-        return ""
-    if not words or words[0] in GREPS:
-        return words[0] if words else ""
-    if expands:  # a variable may hold an option
-        return ""
-    if words[0] == "rg":
-        return "" if any(word.startswith(("--pre", "--hostname-bin")) for word in words) else "rg"
-    i = 1
-    while words[0] == "git" and i < len(words) and words[i] in ("-C", "--no-pager"):
-        i += 2 if words[i] == "-C" else 1
-    if words[0] != "git" or words[i:i + 1] not in (["grep"], ["log"]):
-        return ""
-    runs = any(re.match(r"--o(?!n|r)|-[^-]*O", word) for word in words[i + 1:])  # --open-files-in-pager=PROGRAM, --output=FILE, also cut short
-    return "" if runs else f"git {words[i]}"
-
-
-def _only_prints(text: str) -> bool:
-    """Whether the command TEXT, given the lines of a search, does nothing but print them."""
-    try:
-        words = shlex.split(text)
-    except ValueError:
-        return False
-    return bool(words) and words[0] in READER_OPTIONS and all(re.fullmatch(READER_OPTIONS[words[0]], word) for word in words[1:])
-
-
-def _may_change_a_search(text: str) -> bool:
-    """Whether the command TEXT may make the `grep` beside it another program, or run the words that `grep` was given."""
-    text = re.sub(r"[\\'\"]", "", text)  # `\\alias` is alias
-    words = text.split()
-    if DEFINES.intersection(words) or SAID_BEFORE.search(text) or re.search(r"\]\+?=", text):  # `commands[grep]=/bin/sh`
-        return True
-    if any((given := ASSIGNS.match(word)) and not PLAIN_NAMES.fullmatch(given[1]) for word in words):
-        return True
-    while words and (words[0] in BEFORE or ASSIGNS.match(words[0])):
-        del words[0]
-    if not words:
-        return False
-    sets = words[0] in ("printf", "print") and words[1:] and words[1][0] in "-$"  # `printf -v path /x`
-    return bool(words[0] in LEADS_ON or words[0][0] == "$" or sets)
-
-
-def without_searches(command: str) -> str:
-    """COMMAND with only the name of each search left (`grep -rn 'git push' -n docs | head` is `grep | head`): what is looked for is no
-    command. A search stays whole, and with it all that was refused, unless it is sure that it and all it hands its lines to
-    only print: a plain line (`_simple_commands`), no command beside it that gives `grep` another meaning or takes up
-    its words (`_may_change_a_search`), no option that runs a program, and behind it in the pipe only searches and programs that print. Every other command of the line stays as it is."""
-    if not re.search(r"grep|\brg\b|\blog\b", command) or (parts := _simple_commands(_joined(command))) is None:
-        return command
-    names = [_search(text, expands) for text, _, expands in parts]
-    if not any(names) or any(not name and _may_change_a_search(text) for (text, _, _), name in zip(parts, names, strict=True)):
-        return command
-    kept, prints = list[str](), True
-    for index in range(len(parts) - 1, -1, -1):
-        text, separator, _ = parts[index]
-        prints = prints if separator in ("|", "|&") else True  # all that is behind it in the same pipe
-        kept.append((f" {names[index]} " if names[index] and prints else text) + separator)
-        prints = prints and (bool(names[index]) or _only_prints(text))
-    return "".join(reversed(kept))
+def advised(command: str, why: str) -> str:
+    """The refusal WHY of COMMAND, with what to do instead when the line holds a search. It changes no decision."""
+    return f"{why} {SEARCH_ADVICE}" if SEARCHES.search(command) else why
 
 
 def programs(words: list[str]) -> list[int]:
@@ -647,9 +518,8 @@ RULES = (git_refusal, make_pr_refusal, stash_refusal, kill_refusal, dispatch_ref
 
 def refusal(command: str) -> str | None:
     """The first floor rule that refuses `command`, as the text to show; None: the floor allows it."""
-    command = without_searches(command)
     for rule in RULES:
         why = rule(command)
         if why:
-            return why
+            return advised(command, why)
     return None
