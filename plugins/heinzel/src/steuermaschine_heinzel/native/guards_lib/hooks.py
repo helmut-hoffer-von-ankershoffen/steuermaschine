@@ -13,6 +13,8 @@ import re
 import shlex
 from pathlib import Path
 
+from steuermaschine_heinzel.guard_floor import without_searches  # by its full name: sm-guard loads this file by its path
+
 HEAVY = {"pytest", "vitest", "tsc", "mypy", "playwright", "make"}
 RUNNERS = {"uv", "uvx", "npx", "pnpm", "npm", "yarn", "bunx", "python", "python3", "node", "exec", "time", "nice", "env"}
 BANNED = ("desktop_installation_test", "desktop_framework_wrap_test")
@@ -55,7 +57,7 @@ def read_command(text: str) -> str:
 
 def git_refusal(command: str) -> str | None:
     """The reason to block a git push or commit that skips hooks or forces, else None."""
-    for match in GIT.finditer(command):
+    for match in GIT.finditer(without_searches(command)):
         if SKIPPING.search(match.group(0)) and not (match.group(1) == "commit" and COMMIT_F.search(match.group(0))):
             return GIT_BLOCKED
     return None
@@ -90,6 +92,7 @@ def gated(toks: list[str]) -> bool:
 
 
 def heavy_refusal(command: str, cwd: str, marker: str = "HLD.md") -> str | None:
+    command = without_searches(command)  # what a grep looks for is no run
     # old name kept: processes of the retired tools can still run on a machine; they keep their protection
     if any(b in command for b in BANNED) and re.search(r"\b(pytest|hz-gate|sm|python|uv)\b", command):
         return BANNED_BLOCKED

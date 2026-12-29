@@ -309,6 +309,13 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
 
 ### Fixed
 
+- `sm flow` counts a released change of `sm` as released also when its tag reached this machine before main did, and a change of a plugin's
+  tests alone no longer waits for a release. `sm flow --backfill` corrects the last 14 days.
+- `sm check` splits new test files, for which Core has no measured time yet, over more commands: up to 40 of them went into one, which was
+  cut off after 150 s. On a Mac it runs mypy and pyright a second time as on Linux, so what only CI's Linux shows is found before the push.
+  A full run leaves the desktop test to CI by name; the run lock refused the whole suite for it.
+- The command guard lets a `grep`, `rg`, `git grep` or `git log` look for a refused command, where it is sure that the search only prints.
+  All it refused beside, behind or around a search it still refuses.
 - The queue puts green pull requests of Core into one batch again, and brings a branch up to date again. GitHub refuses a noreply address in its
   call for a merge into a branch, so every batch failed with "Unverified email address" and each pull request was tested once more alone.
   sm now works the merge out itself and writes the commit with its author named; a private address can't get into it.
