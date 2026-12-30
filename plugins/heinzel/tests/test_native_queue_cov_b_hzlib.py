@@ -109,16 +109,16 @@ def test_latest_checks_keeps_newest_per_name():
 
 def test_only_never_started_macos(monkeypatch):
     def with_jobs(jobs):
-        monkeypatch.setattr(hzlib, "ghj", lambda *a, **k: jobs)
+        monkeypatch.setattr(hzlib, "ghj", lambda *a, **k: jobs if jobs is None else payload(*jobs))
         return hzlib.only_never_started_macos_jobs_failed("r", 1)
     assert with_jobs(None) is False
     assert with_jobs([]) is False
     ok = [{"name": "CI OK", "conclusion": "failure"},
-          {"name": "macos-14", "conclusion": "cancelled", "runner": "", "steps": 0}]
+          {"name": "macos-14", "conclusion": "cancelled", "runner_name": "", "steps": []}]
     assert with_jobs(ok) is True
     assert with_jobs([{"name": "linux", "conclusion": "failure"}]) is False
     assert with_jobs([{"name": "CI OK", "conclusion": "failure"}]) is False
-    assert with_jobs([{"name": "macos", "conclusion": "cancelled", "runner": "x", "steps": 0}]) is False
+    assert with_jobs([{"name": "macos", "conclusion": "cancelled", "runner_name": "x", "steps": []}]) is False
 
 
 def test_non_blocking():
@@ -317,7 +317,7 @@ def test_resolve_main_runs_restoration_read(monkeypatch):
 def delegated_setup(monkeypatch, *, jobs, proof, final=None):
     def fake_ghj(*args, **k):
         endpoint = args[1]
-        if endpoint.endswith("jobs?per_page=100"):
+        if endpoint.endswith("jobs?per_page=30&page=1"):
             return payload(*jobs)
         return final or {}
     monkeypatch.setattr(hzlib, "ghj", fake_ghj)

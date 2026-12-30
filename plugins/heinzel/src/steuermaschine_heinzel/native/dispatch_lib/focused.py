@@ -40,7 +40,7 @@ from steuermaschine.defaults import SystemClock
 from steuermaschine.github import Gh, GitHub
 from steuermaschine.protocols import Busy
 
-from ..queue_lib import core_facts, hzlib, runner_lost
+from ..queue_lib import core_facts, hzlib, run_jobs, runner_lost
 from . import rules as c
 
 LOCK = "heinzel.dispatch.admission"
@@ -178,7 +178,7 @@ def inventory(endpoint, key, repo=""):
 
 
 def jobs_of(rid, repo=""):
-    jobs = inventory(f"runs/{rid}/jobs?per_page=100&filter=latest", "jobs", repo)
+    jobs = inventory(f"runs/{rid}/jobs?per_page={run_jobs.PAGE}&filter=latest", "jobs", repo)
     if any(job.get("status") not in (*c.ACTIVE, "completed") or not isinstance(job.get("labels"), list)
            or (job["status"] in c.ACTIVE and not job["labels"])
            or any(not isinstance(label, str) for label in job["labels"]) for job in jobs):

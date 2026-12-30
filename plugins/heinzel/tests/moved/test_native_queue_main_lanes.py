@@ -115,11 +115,12 @@ def test_main_state_is_red_on_a_failed_lane_run_next_to_a_green_push_run(q):
 
 
 def test_main_state_is_green_when_the_lane_failed_only_by_never_started_macos_cells(q):
-    projection = [{"name": "CI OK", "conclusion": "cancelled", "runner": "", "steps": 0},
-                  {"name": MAC[0], "conclusion": "cancelled", "runner": "", "steps": 0}]
+    rows = [{"name": "CI OK", "conclusion": "cancelled", "runner_name": "", "steps": []},
+            {"name": MAC[0], "conclusion": "cancelled", "runner_name": "", "steps": []}]
+    listed = {"total_count": 2, "jobs": rows}
     world = World([run(9, Y, lane=True, conclusion="failure"), run(8, Y)])
     plain = world.ghj
-    world.ghj = lambda *a, default=None: projection if "runs/9/jobs?per_page=100" in " ".join(a) else plain(*a, default=default)
+    world.ghj = lambda *a, default=None: listed if "runs/9/jobs?per_page=30" in " ".join(a) else plain(*a, default=default)
     q.world = world
     assert q.hzlib.only_never_started_macos_jobs_failed(q.hzlib.CORE, 9)
     assert q.main_state() == "green"

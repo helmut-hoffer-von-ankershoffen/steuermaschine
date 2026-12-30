@@ -15,6 +15,7 @@ from __future__ import annotations
 import base64
 import io
 import json
+import math
 import re
 import zipfile
 from dataclasses import dataclass
@@ -22,6 +23,7 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
 from ..release_lib.release_scope import SCOPE as RELEASE_FILES
+from .run_jobs import PAGE as JOBS_PAGE  # as Core's JOBS_PAGE
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable
@@ -425,8 +427,8 @@ def job_inventory(get: Callable[[str], Any], run_id: int, attempt: int = 1) -> l
     """
     rows: list[Any] = []
     total = None
-    for page in range(1, 11):
-        data = get(f"actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100&page={page}")
+    for page in range(1, math.ceil(MAX_JOBS / JOBS_PAGE) + 1):
+        data = get(f"actions/runs/{run_id}/attempts/{attempt}/jobs?per_page={JOBS_PAGE}&page={page}")
         require(
             isinstance(data, dict) and type(data.get("total_count")) is int and isinstance(data.get("jobs"), list),
             "malformed candidate job page",

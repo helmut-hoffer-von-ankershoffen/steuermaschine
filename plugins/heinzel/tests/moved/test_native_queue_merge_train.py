@@ -407,17 +407,17 @@ def test_a_red_run_whose_only_failures_are_never_started_macos_jobs_counts_as_no
     from steuermaschine_heinzel.native.queue_lib import hzlib
 
     def jobs(rows):
-        monkeypatch.setattr(hzlib, "gh", lambda *a: (0, json.dumps(rows)))
+        monkeypatch.setattr(hzlib, "gh", lambda *a: (0, json.dumps({"total_count": len(rows), "jobs": rows})))
 
-    cancelled = {"name": "Test (macos-latest, Python 3.12, unit)", "conclusion": "cancelled", "runner": "", "steps": 0}
-    ok = {"name": "CI OK", "conclusion": "failure", "runner": "GitHub Actions 1", "steps": 3}
-    jobs([cancelled, ok, {"name": "Lint", "conclusion": "success", "runner": "x", "steps": 9}])
+    cancelled = {"name": "Test (macos-latest, Python 3.12, unit)", "conclusion": "cancelled", "runner_name": "", "steps": []}
+    ok = {"name": "CI OK", "conclusion": "failure", "runner_name": "GitHub Actions 1", "steps": [{}] * 3}
+    jobs([cancelled, ok, {"name": "Lint", "conclusion": "success", "runner_name": "x", "steps": [{}] * 9}])
     assert hzlib.only_never_started_macos_jobs_failed("o/r", 1)
-    jobs([dict(cancelled, steps=4), ok])  # it started: that is a real result
+    jobs([dict(cancelled, steps=[{}] * 4), ok])  # it started: that is a real result
     assert not hzlib.only_never_started_macos_jobs_failed("o/r", 1)
     jobs([dict(cancelled, name="Test (ubuntu-24.04, Python 3.12, unit)"), ok])
     assert not hzlib.only_never_started_macos_jobs_failed("o/r", 1)
-    jobs([cancelled, dict(cancelled, name="Test (ubuntu-24.04)", conclusion="failure", runner="r", steps=5), ok])
+    jobs([cancelled, dict(cancelled, name="Test (ubuntu-24.04)", conclusion="failure", runner_name="r", steps=[{}] * 5), ok])
     assert not hzlib.only_never_started_macos_jobs_failed("o/r", 1)
     jobs([])
     assert not hzlib.only_never_started_macos_jobs_failed("o/r", 1)

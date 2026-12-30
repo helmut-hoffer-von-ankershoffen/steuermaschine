@@ -4,6 +4,7 @@ import base64
 import hashlib
 import io
 import json
+import math
 import re
 import subprocess
 import zipfile
@@ -11,7 +12,7 @@ from collections.abc import Callable
 from datetime import datetime
 from typing import Any
 
-from ..queue_lib import core_facts, core_policy, hzlib
+from ..queue_lib import core_facts, core_policy, hzlib, run_jobs
 from ..queue_lib import release_candidate as strict
 from . import wire  # moved: records, processes and what used to be separate scripts
 
@@ -67,9 +68,10 @@ def download(artifact_id: int) -> bytes:
 
 def paged(path: str, key: str) -> list[dict[str, Any]]:
     rows, total = [], None
-    for page in range(1, 11):
+    size = run_jobs.PAGE if key == 'jobs' else 100
+    for page in range(1, math.ceil(1000 / size) + 1):
         separator = '&' if '?' in path else '?'
-        data = get(f'{path}{separator}per_page=100&page={page}')
+        data = get(f'{path}{separator}per_page={size}&page={page}')
         require(isinstance(data, dict) and type(data.get('total_count')) is int and isinstance(data.get(key), list),
                 'malformed capacity inventory')
         total = data['total_count'] if total is None else total

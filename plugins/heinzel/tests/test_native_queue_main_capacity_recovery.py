@@ -114,8 +114,8 @@ def evidence(monkeypatch):
         "git/ref/heads/main": {"object": {"sha": HEAD, "type": "commit"}},
         f"{policy.workflow_runs}?branch=main&head_sha={HEAD}&per_page=100": listing,
         "actions/runs/2": lane,
-        "actions/runs/1/attempts/1/jobs?per_page=100&page=1": {"total_count": len(ready), "jobs": ready},
-        "actions/runs/2/attempts/1/jobs?per_page=100&page=1": {"total_count": 3, "jobs": [hold, aggregate, other]},
+        "actions/runs/1/attempts/1/jobs?per_page=30&page=1": {"total_count": len(ready), "jobs": ready},
+        "actions/runs/2/attempts/1/jobs?per_page=30&page=1": {"total_count": 3, "jobs": [hold, aggregate, other]},
         "check-runs/20/annotations?per_page=100&page=1": notes,
         f"contents/{policy.workflow}?ref={HEAD}": {"type": "file", "encoding": "base64", "content": base64.b64encode(WORKFLOW.encode()).decode()},
     }
@@ -147,7 +147,7 @@ def test_electron_failure_is_capacity_only_when_policy_and_aggregate_bind_it(evi
     if defect == "optional":
         monkeypatch.setattr(policy, "expected_jobs", lambda _: {ELECTRON: "skipped"})
     hold["name"] = ELECTRON
-    inventory = responses["actions/runs/2/attempts/1/jobs?per_page=100&page=1"]
+    inventory = responses["actions/runs/2/attempts/1/jobs?per_page=30&page=1"]
     inventory["jobs"].append(execution(job(23, MACOS, 2), TEST_STEP))
     inventory["total_count"] += 1
     workflow = WORKFLOW.replace("  ci-ok:", "  electron:\n    name: Electron (${{ matrix.os }})\n  ci-ok:")
@@ -171,7 +171,7 @@ def test_electron_failure_is_capacity_only_when_policy_and_aggregate_bind_it(evi
 def test_ambiguous_or_product_failures_produce_no_assessment(evidence, defect):
     responses, listing, hold, aggregate, notes, log = evidence
     lane = responses["actions/runs/2"]
-    mac_jobs = responses["actions/runs/2/attempts/1/jobs?per_page=100&page=1"]
+    mac_jobs = responses["actions/runs/2/attempts/1/jobs?per_page=30&page=1"]
     if defect == "head":
         responses["git/ref/heads/main"]["object"]["sha"] = "b" * 40
     elif defect == "extra run":
@@ -194,9 +194,9 @@ def test_ambiguous_or_product_failures_produce_no_assessment(evidence, defect):
         mac_jobs["total_count"] += 1
     elif defect == "incomplete jobs":
         mac_jobs["total_count"] += 1
-        responses["actions/runs/2/attempts/1/jobs?per_page=100&page=2"] = {"jobs": [], "total_count": 4}
+        responses["actions/runs/2/attempts/1/jobs?per_page=30&page=2"] = {"jobs": [], "total_count": 4}
     elif defect == "not split":
-        responses["actions/runs/1/attempts/1/jobs?per_page=100&page=1"]["jobs"][-1]["conclusion"] = "skipped"
+        responses["actions/runs/1/attempts/1/jobs?per_page=30&page=1"]["jobs"][-1]["conclusion"] = "skipped"
     elif defect == "other dispatch":
         lane["display_title"] = f"CI {HEAD}"
     with pytest.raises((CandidateError, recovery.candidate_capacity.InvalidCapacity)):
@@ -276,7 +276,7 @@ def test_hold_blocks_dispatch_before_creating_intent(evidence):
                                                    (2, MACOS_UNIT, TEST_STEP), (1, AGG, GUARD), (1, AGG, DIRECT)])
 @pytest.mark.parametrize("damage", ["skip", "remove"])
 def test_original_workload_must_have_run_before_dispatch(evidence, run, name, witness, damage):
-    page = evidence[0][f"actions/runs/{run}/attempts/1/jobs?per_page=100&page=1"]
+    page = evidence[0][f"actions/runs/{run}/attempts/1/jobs?per_page=30&page=1"]
     original = next(row for row in page["jobs"] if row["name"] == name)
     step = next(step for step in original["steps"] if step["name"] == witness)
     if damage == "skip":
@@ -348,7 +348,7 @@ def scheduled_evidence(evidence):
     aggregate["run_id"] = 3
     names = [LINUX, MACOS, LINUX_UNIT, MACOS_UNIT]
     jobs = [hold, aggregate, *(execution(job(30 + n, name, 3), TEST_STEP) for n, name in enumerate(names))]
-    responses["actions/runs/3/attempts/1/jobs?per_page=100&page=1"] = {"jobs": jobs, "total_count": len(jobs)}
+    responses["actions/runs/3/attempts/1/jobs?per_page=30&page=1"] = {"jobs": jobs, "total_count": len(jobs)}
     log[1] = "  NEEDS: " + json.dumps({"test": {"result": "success"}, "electron": {"result": "abandoned"}}, indent=2)
     log[3] = "##[error]Required job electron ended with abandoned"
     return evidence
@@ -370,7 +370,7 @@ def test_scheduled_capacity_requires_the_full_workload_and_exact_capacity_cell(s
 def test_scheduled_recovery_refuses_ambiguous_or_noncapacity_evidence(scheduled_evidence, defect):
     responses, listing, hold, _, notes, log = scheduled_evidence
     source = responses["actions/runs/3"]
-    jobs = responses["actions/runs/3/attempts/1/jobs?per_page=100&page=1"]["jobs"]
+    jobs = responses["actions/runs/3/attempts/1/jobs?per_page=30&page=1"]["jobs"]
     if defect == "attempt":
         source["run_attempt"] = 2
     elif defect == "wrong event":

@@ -10,7 +10,7 @@ import time
 from pathlib import Path
 from typing import Literal
 from . import wire  # moved: records, processes and what used to be separate scripts
-from . import gh_budget, ruleset
+from . import gh_budget, ruleset, run_jobs
 from ... import state as statedir  # the plugin's state paths
 
 OWNER = "helmut-hoffer-von-ankershoffen"
@@ -259,13 +259,13 @@ def latest_checks(rollup: list[dict]) -> list[dict]:
 def only_never_started_macos_jobs_failed(repo: str, run_id: int) -> bool:
     """True when a red CI run is red only because macOS cells were never given a runner (no runner, no steps, cancelled:
     GitHub's macOS capacity) and the aggregate, which counts them. Nothing ran, so nothing was hidden (policy 2026-11-02)."""
-    jobs = ghj("api", f"repos/{repo}/actions/runs/{run_id}/jobs?per_page=100", "--jq", "[.jobs[]|{name, conclusion, runner: .runner_name, steps: (.steps|length)}]")
-    if not isinstance(jobs, list) or not jobs:
+    jobs = (jobs_payload(repo, run_id) or {}).get("jobs")
+    if not jobs or not all(isinstance(j, dict) for j in jobs):
         return False
     bad = [j for j in jobs if j.get("conclusion") not in ("success", "skipped")]
     others = [j for j in bad if j.get("name") != _aggregate()]
     return bool(others) and all(
-        "macos" in (j.get("name") or "").lower() and j.get("conclusion") == "cancelled" and not j.get("runner") and not j.get("steps") for j in others
+        "macos" in (j.get("name") or "").lower() and j.get("conclusion") == "cancelled" and not j.get("runner_name") and not j.get("steps") for j in others
     )
 
 
@@ -393,6 +393,12 @@ def ghj(*args: str, default=None):
         return default
 
 
+def jobs_payload(repo: str, run_id: object, attempt: int | None = None) -> dict | None:
+    """GitHub's job list of one attempt of a run (without ATTEMPT: the latest) as one answer; None when it cannot be read completely."""
+    path = f"repos/{repo}/actions/runs/{run_id}" + (f"/attempts/{attempt}" if attempt else "")
+    return run_jobs.read(lambda page: ghj("api", page, default=None), path)
+
+
 MERGE_TIER_MODE = "auto"  # the setting merge_tier_mode, bound by the queue's wiring (sm queue ..., sm daemon queue)
 
 
@@ -505,6 +511,17 @@ def _admission_read_error(result, path):
     return "unclassified CLI error"
 
 
+def _admission_page(path):
+    """One page of the job list; a ValueError with a fixed message when gh or its answer fails."""
+    result = _gh_process("api", "--hostname", "github.com", "--method", "GET", path, timeout=_ADMISSION_READ_TIMEOUT)
+    if result.returncode:
+        raise ValueError(_admission_read_error(result, path))
+    try:
+        return json.loads(result.stdout)
+    except (ValueError, RecursionError):
+        raise ValueError("invalid JSON") from None
+
+
 def _restoration_admission_jobs(endpoint, run, attempt):
     if type(run) is not int or run < 1:
         raise ValueError("invalid restoration admission run ID")
@@ -515,30 +532,21 @@ def _restoration_admission_jobs(endpoint, run, attempt):
     jobs = None
     for request in (1, 2):
         try:
-            result = _gh_process("api", "--hostname", "github.com", "--method", "GET", path,
-                                 timeout=_ADMISSION_READ_TIMEOUT)
+            listed = run_jobs.read(_admission_page, path)
+            if listed is None:
+                raise ValueError("incomplete admission jobs")
+            jobs = _admission_jobs(listed)
+            reason = None
         except subprocess.TimeoutExpired:
             reason = "command timeout"
         except OSError:
             reason = "could not execute GitHub CLI"
         except UnicodeError:
             reason = "invalid response encoding"
-        else:
-            if result.returncode:
-                reason = _admission_read_error(result, path)
-            else:
-                try:
-                    payload = json.loads(result.stdout)
-                except (ValueError, RecursionError):
-                    reason = "invalid JSON"
-                else:
-                    try:
-                        jobs = _admission_jobs(payload)
-                        reason = None
-                    except ValueError as error:
-                        reason = str(error)  # fixed messages from the local validator
-                    except TypeError:
-                        reason = "malformed admission job"
+        except ValueError as error:
+            reason = str(error)  # fixed messages from the page reader and the local validator
+        except TypeError:
+            reason = "malformed admission job"
         if request == 1 and reason in _ADMISSION_TRANSIENT:
             first_failure = reason
             continue
@@ -580,7 +588,7 @@ def resolve_main_runs(rows, *, restoration_read=False):
             tier.append(merge_tier())
         return tier[0]
 
-    prefetch(*(("api", f"repos/{CORE}/actions/runs/{row.get('databaseId')}/attempts/{row.get('attempt')}/jobs?per_page=100") for row in rows
+    prefetch(*(("api", f"repos/{CORE}/actions/runs/{row.get('databaseId')}/attempts/{row.get('attempt')}/jobs?per_page={run_jobs.PAGE}&page=1") for row in rows
                if isinstance(row.get("displayTitle"), str) and row["displayTitle"].startswith(main_batch.PREFIX) and row.get("status") == "completed"
                and row.get("conclusion") == "success" and type(row.get("attempt")) is int))
     for row in rows:
@@ -600,9 +608,8 @@ def resolve_main_runs(rows, *, restoration_read=False):
                         return ghj("api", f"repos/{CORE}/{endpoint}", default={}) or {}
 
                     run = row["databaseId"]
-                    endpoint = f"actions/runs/{run}/attempts/{attempt}/jobs?per_page=100"
-                    jobs = (_restoration_admission_jobs(endpoint, run, attempt) if restoration_read
-                            else _admission_jobs(get(endpoint)))
+                    jobs = (_restoration_admission_jobs(f"actions/runs/{run}/attempts/{attempt}", run, attempt) if restoration_read
+                            else _admission_jobs(jobs_payload(CORE, run, attempt)))
                     delegated = [j for j in jobs if j["name"].startswith(main_batch.DELEGATED)]
                     if len(delegated) > 1:
                         raise ValueError("ambiguous delegation jobs")
@@ -647,7 +654,7 @@ TRAIN_GATE_RUNS = 20
 
 
 def _attempt_jobs(run_id: int, attempt: int) -> list[dict] | None:
-    payload = ghj("api", f"repos/{CORE}/actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100", default=None)
+    payload = jobs_payload(CORE, run_id, attempt)
     if not isinstance(payload, dict) or type(payload.get("total_count")) is not int:
         return None
     jobs = payload.get("jobs")

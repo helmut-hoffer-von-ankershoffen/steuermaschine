@@ -146,7 +146,7 @@ def _jobs(q: Any, repo: str, run_id: int, attempt: int) -> list[dict[str, Any]] 
     if repo == hzlib.CORE:
         jobs: Any = q.attempt_jobs(run_id, attempt)
         return jobs if isinstance(jobs, list) else None
-    payload = hzlib.ghj("api", f"repos/{repo}/actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100", default=None)
+    payload = hzlib.jobs_payload(repo, run_id, attempt)
     if not isinstance(payload, dict) or not isinstance(payload.get("jobs"), list) or payload.get("total_count") != len(payload["jobs"]):
         return None
     jobs = payload["jobs"]

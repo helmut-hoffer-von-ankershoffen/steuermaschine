@@ -111,8 +111,8 @@ def _world(attempt=2, current="success", one=None, two=None):
         "actions/workflows/ci.yml/runs?head_sha=" + HEAD + "&per_page=100&page=1": {"total_count": 1, "workflow_runs": [
             {"id": 99, "head_sha": HEAD, "run_attempt": attempt, "status": "completed", "conclusion": current}]},
         "actions/runs/99/attempts/1": {"id": 99, "run_attempt": 1, "head_sha": HEAD, "status": "completed", "conclusion": "failure"},
-        "actions/runs/99/attempts/1/jobs?per_page=100&page=1": {"total_count": len(one), "jobs": one},
-        "actions/runs/99/attempts/2/jobs?per_page=100&page=1": {"total_count": len(two), "jobs": two},
+        "actions/runs/99/attempts/1/jobs?per_page=30&page=1": {"total_count": len(one), "jobs": one},
+        "actions/runs/99/attempts/2/jobs?per_page=30&page=1": {"total_count": len(two), "jobs": two},
     }
     return lambda path: pages[path]
 
@@ -125,7 +125,7 @@ def test_waiver_shows_attempt_one_with_only_the_waived_jobs_passing():
     assert reader("actions/runs/99")["run_attempt"] == 1 and reader("actions/runs/99")["conclusion"] == "success"
     listing = reader("actions/workflows/ci.yml/runs?head_sha=" + HEAD + "&per_page=100&page=1")
     assert release_candidate.discover(reader, HEAD, kit.policy()) == 99 and listing["workflow_runs"][0]["run_attempt"] == 1
-    jobs = {j["name"]: j for j in reader("actions/runs/99/attempts/1/jobs?per_page=100&page=1")["jobs"]}
+    jobs = {j["name"]: j for j in reader("actions/runs/99/attempts/1/jobs?per_page=30&page=1")["jobs"]}
     assert all(j["conclusion"] == "success" and j["run_attempt"] == 1 for j in jobs.values())
     assert record["bead"] == "0bb" and record["attempt1_failed"] == ["CI OK", JOB] and record["run_attempt"] == 2
 
@@ -183,7 +183,7 @@ BOTH = lambda run, attempt: ("known", f"{JOB}=KNOWN(omr0c), {E2E}=KNOWN(omr0c) v
 def test_waiver_covers_several_named_jobs_each_known_to_the_bead():
     waiver = WAIVER | {"job": [JOB, E2E], "bead": "omr0c"}
     reader, record = policy.waived_view(_world(**TWO), HEAD, waiver, BOTH, aggregate="CI OK", runs=RUNS)
-    jobs = reader("actions/runs/99/attempts/1/jobs?per_page=100&page=1")["jobs"]
+    jobs = reader("actions/runs/99/attempts/1/jobs?per_page=30&page=1")["jobs"]
     assert all(j["conclusion"] == "success" for j in jobs)
     assert record["attempt1_failed"] == ["CI OK", E2E, JOB] and len(record["rerun_job_ids"]) == 2
 
@@ -270,7 +270,7 @@ def _candidate_jobs() -> list[dict]:
 
 def _pages(jobs: list[dict], per_page: int = 100):
     def get(path: str):
-        prefix = f"actions/runs/{RUN}/attempts/1/jobs?per_page=100&page="
+        prefix = f"actions/runs/{RUN}/attempts/1/jobs?per_page=30&page="
         assert path.startswith(prefix), path
         page = int(path[len(prefix):])
         return {"total_count": len(jobs), "jobs": jobs[(page - 1) * per_page: page * per_page]}
@@ -311,9 +311,9 @@ def test_everything_else_still_refuses_the_inventory(why, mutate):
 def test_filtered_reader_keeps_raw_integrity_checks_and_passes_other_paths():
     jobs = _candidate_jobs() + [_api_check("merge-gate", 1000)]  # duplicate ID of a real job
     with pytest.raises(release_candidate.CandidateError, match="duplicate"):
-        policy.without_api_check_runs(_pages(jobs), NAMES)(f"actions/runs/{RUN}/attempts/1/jobs?per_page=100&page=1")
+        policy.without_api_check_runs(_pages(jobs), NAMES)(f"actions/runs/{RUN}/attempts/1/jobs?per_page=30&page=1")
     with pytest.raises(release_candidate.CandidateError, match="pagination"):
-        policy.without_api_check_runs(_pages(jobs), NAMES)(f"actions/runs/{RUN}/attempts/1/jobs?per_page=100&page=2")
+        policy.without_api_check_runs(_pages(jobs), NAMES)(f"actions/runs/{RUN}/attempts/1/jobs?per_page=30&page=2")
     assert policy.without_api_check_runs(lambda path: {"path": path}, NAMES)("pulls/17") == {"path": "pulls/17"}
 
 
@@ -370,7 +370,7 @@ def _third_attempt_world(current="success", job_attempt=2, job_conclusion="succe
     """Attempt 2 reran the failed jobs (the waived one passed), attempt 3 reran what attempt 2 still failed."""
     world = _world(attempt=3, current=current)
     three = [_job("Build", 1, "success"), _job(JOB, job_attempt, job_conclusion), _job("CI OK", 3, "success")]
-    pages = {"actions/runs/99/attempts/3/jobs?per_page=100&page=1": {"total_count": len(three), "jobs": three}}
+    pages = {"actions/runs/99/attempts/3/jobs?per_page=30&page=1": {"total_count": len(three), "jobs": three}}
     return lambda path: pages[path] if path in pages else world(path)
 
 
@@ -379,7 +379,7 @@ def test_the_waiver_override_reads_the_latest_attempt_as_the_rerun_and_records_i
         policy.waived_view(_third_attempt_world(), HEAD, WAIVER, KNOWN, aggregate="CI OK", runs=RUNS)
     reader, record = policy.waived_view(_third_attempt_world(), HEAD, WAIVER, KNOWN, aggregate="CI OK", runs=RUNS, any_attempt=True)
     assert record["run_attempt"] == 3 and record["attempt1_failed"] == ["CI OK", JOB]
-    jobs = {j["name"]: j for j in reader("actions/runs/99/attempts/1/jobs?per_page=100&page=1")["jobs"]}
+    jobs = {j["name"]: j for j in reader("actions/runs/99/attempts/1/jobs?per_page=30&page=1")["jobs"]}
     assert all(j["conclusion"] == "success" for j in jobs.values())
 
 

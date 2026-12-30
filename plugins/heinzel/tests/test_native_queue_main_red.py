@@ -227,14 +227,14 @@ def test_main_failure_reads_the_attempts_that_failed_of_a_rerun_pass(monkeypatch
         paths.append(args[1])
         jobs = {"1": [web, {**unit, "conclusion": "success"}], "2": [{**web, "conclusion": "success"}, unit]}
         attempt = args[1].split("/attempts/")[1].split("/")[0] if "/attempts/" in args[1] else "1"
-        return {"jobs": [*jobs[attempt], {"name": "Lint", "conclusion": "success", "id": 2}]}
+        return {"total_count": 3, "jobs": [*jobs[attempt], {"name": "Lint", "conclusion": "success", "id": 2}]}
 
     monkeypatch.setattr(hzlib, "ghj", ghj)
     found = main_red.main_failure(q)
-    assert paths == [f"repos/{hzlib.CORE}/actions/runs/5/attempts/{n}/jobs?per_page=100" for n in (1, 2)]
+    assert paths == [f"repos/{hzlib.CORE}/actions/runs/5/attempts/{n}/jobs?per_page=30&page=1" for n in (1, 2)]
     assert found["jobs"] == [web, unit] and found["attempts"] == {"1": ["E2E web-4"], "2": ["Unit"]}
     q.main_red_jobs = lambda: {"run": 6, "sha": "e" * 40, "jobs": ["E2E web-4"]}
-    assert main_red.main_failure(q)["run"] == 6 and paths[-1].endswith("runs/6/jobs?per_page=100")
+    assert main_red.main_failure(q)["run"] == 6 and paths[-1].endswith("runs/6/jobs?per_page=30&page=1")
 
 
 def test_the_override_line_says_a_rerun_pass_failed_on_an_earlier_attempt():

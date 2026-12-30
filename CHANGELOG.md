@@ -309,6 +309,8 @@ Entries are generated from [Conventional Commits](https://www.conventionalcommit
 
 ### Fixed
 
+- The jobs of a run are read 30 at a time. GitHub answers a request for 100 jobs of a repeated run with an error, so the queue and the
+  release commands could not read such a run at all. A list with a page missing counts as unread, never as complete.
 - `sm flow` counts a released change of `sm` as released also when its tag reached this machine before main did, and a change of a plugin's
   tests alone no longer waits for a release. `sm flow --backfill` corrects the last 14 days.
 - `sm check` splits new test files, for which Core has no measured time yet, over more commands: up to 40 of them went into one, which was

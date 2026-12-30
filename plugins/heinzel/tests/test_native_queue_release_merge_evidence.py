@@ -36,7 +36,7 @@ FIXTURES = Path(__file__).parent / "fixtures" / "release"
 NIGHT = json.loads((FIXTURES / "main_rc19_5364c9f4.json").read_text())
 TIP, TESTED, BASE = NIGHT["tip"], NIGHT["head"], NIGHT["base"]
 RUN = NIGHT["candidate"]["id"]
-JOBS = f"actions/runs/{RUN}/attempts/1/jobs?per_page=100&page=1"
+JOBS = f"actions/runs/{RUN}/attempts/1/jobs?per_page=30&page=1"
 
 
 # -- rule A -----------------------------------------------------------------------------------------------------------
@@ -268,7 +268,7 @@ def base_night(monkeypatch, pin=None, ended=ENDED):
     world.rows = [on_base(push), on_base(lane, "workflow_dispatch", created=AFTER, title=f"CI macOS main {BASE}")]
     world.table[BASE_RUNS] = {"total_count": 2, "workflow_runs": world.rows}
     for run, name in ((push, "Build"), (lane, "macOS tests")):
-        world.table[f"actions/runs/{run}/attempts/1/jobs?per_page=100&page=1"] = {"total_count": 1, "jobs": [
+        world.table[f"actions/runs/{run}/attempts/1/jobs?per_page=30&page=1"] = {"total_count": 1, "jobs": [
             {"id": 1, "name": name, "run_id": run, "run_attempt": 1, "head_sha": BASE, "status": "completed", "conclusion": "success"}]}
     if pin:
         world.table[f"actions/runs/{pin['databaseId']}"] = {"id": pin["databaseId"], "status": "completed", "updated_at": ended}
@@ -309,12 +309,11 @@ def test_a_daily_run_that_fails_after_the_focused_pass_was_kept_holds_from_then_
 
 
 def lane_attempt(world, attempt, jobs):
-    """The jobs of one attempt of the lane on the tip, for the queue's reader and the paged one."""
+    """The jobs of one attempt of the lane on the tip, as every reader asks for them."""
     run = NIGHT["lane"]["id"]
     rows = [{"id": i, "name": n, "run_id": run, "run_attempt": attempt, "head_sha": TIP, "status": "completed", "conclusion": c}
             for i, (n, c) in enumerate(jobs.items(), start=1)]
-    for query in ("per_page=100", "per_page=100&page=1"):
-        world.table[f"actions/runs/{run}/attempts/{attempt}/jobs?{query}"] = {"total_count": len(rows), "jobs": rows}
+    world.table[f"actions/runs/{run}/attempts/{attempt}/jobs?per_page=30&page=1"] = {"total_count": len(rows), "jobs": rows}
 
 
 @pytest.mark.parametrize(("latest", "first", "expected"), [

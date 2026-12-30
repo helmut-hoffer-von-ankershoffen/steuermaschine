@@ -1045,28 +1045,30 @@ def test_recovery_admission_read_is_bounded_and_fail_closed(tool, lib, monkeypat
     e["runs"].append({"status": "completed", "conclusion": "success", "databaseId": run_id,
                       "headSha": old, "displayTitle": main_batch.PREFIX + old, "attempt": 2})
     install_recovery_evidence(q, lib, monkeypatch, e)
-    jobs = [{"name": "CI OK", "status": "completed", "conclusion": "success"}]
-    jobs += [{"name": f"Other job {n}", "status": "completed", "conclusion": "success"} for n in range(70)]
-    path = f"repos/{CORE}/actions/runs/{run_id}/attempts/2/jobs?per_page=100"
+    jobs = [{"id": 71, "name": "CI OK", "status": "completed", "conclusion": "success"}]
+    jobs += [{"id": n, "name": f"Other job {n}", "status": "completed", "conclusion": "success"} for n in range(70)]
+    path = f"repos/{CORE}/actions/runs/{run_id}/attempts/2/jobs?per_page=30&page="
     results = iter(responses)
-    calls = []
+    calls = []  # the reply to each try; it answers every page of that try
 
     def read(*args, timeout):
-        assert args == ("api", "--hostname", "github.com", "--method", "GET", path)
+        assert args[:-1] == ("api", "--hostname", "github.com", "--method", "GET") and args[-1].startswith(path)
         assert timeout == 15
-        calls.append(args)
-        reply = next(results)
+        page = int(args[-1].removeprefix(path))
+        if page == 1:
+            calls.append(next(results))
+        reply = calls[-1]
         if reply == "timeout":
             raise subprocess.TimeoutExpired(args, timeout, stderr="secret-marker")
         if reply.startswith("transport: "):
-            reply = f'Get "https://api.github.com/{path}": {reply.removeprefix("transport: ")}'
+            reply = f'Get "https://api.github.com/{args[-1]}": {reply.removeprefix("transport: ")}'
         if reply == "invalid_json":
             return subprocess.CompletedProcess(args, 0, "secret-marker", "")
         if reply not in ("full", "partial", "malformed"):
             # Failed requests can contain apparent usable JSON. The exit status still controls trust.
             return subprocess.CompletedProcess(args, 1, json.dumps({"total_count": 71, "jobs": jobs}), reply)
         rows = jobs if reply == "full" else (jobs[:-1] if reply == "partial" else [None, *jobs[1:]])
-        return subprocess.CompletedProcess(args, 0, json.dumps({"total_count": 71, "jobs": rows}), "")
+        return subprocess.CompletedProcess(args, 0, json.dumps({"total_count": 71, "jobs": rows[(page - 1) * 30:page * 30]}), "")
 
     monkeypatch.setattr(lib, "_gh_process", read)
     assert q.later_main_passes() is restored

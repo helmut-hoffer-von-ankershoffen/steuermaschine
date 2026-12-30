@@ -316,8 +316,8 @@ def direct_run(row):
 def recovery_forge(gh, rows, ref=REF, jobs=RECOVERY_JOBS):  # noqa: F811
     gh.on("run list", rows).on(f"repos/{CORE}/git/ref/heads/main", ref)
     gh.on(f"repos/{CORE}/actions/runs/500", direct_run(PUSH)).on(f"repos/{CORE}/actions/runs/502", direct_run(SCHEDULE))
-    gh.on(f"repos/{CORE}/actions/runs/500/attempts/1/jobs?per_page=100", jobs)
-    gh.on(f"repos/{CORE}/actions/runs/502/attempts/2/jobs?per_page=100", SCHEDULE_JOBS)
+    gh.on(f"repos/{CORE}/actions/runs/500/attempts/1/jobs?per_page=30&page=1", jobs)
+    gh.on(f"repos/{CORE}/actions/runs/502/attempts/2/jobs?per_page=30&page=1", SCHEDULE_JOBS)
     gh.on("pr list", []).on("pr merge", "")
 
 
@@ -441,7 +441,7 @@ def test_mismatched_direct_run_metadata_holds_recovery(rt, gh, run, field, value
 def test_cancelled_schedule_with_its_own_failed_workload_is_not_inconclusive(rt, gh):  # noqa: F811
     recovery_forge(gh, [SCHEDULE, PUSH])
     jobs = [*SCHEDULE_JOBS["jobs"], {**SCHEDULE_JOBS["jobs"][0], "id": 5, "name": "lint", "conclusion": "failure"}]
-    gh.on(f"repos/{CORE}/actions/runs/502/attempts/2/jobs?per_page=100", {"total_count": 3, "jobs": jobs})
+    gh.on(f"repos/{CORE}/actions/runs/502/attempts/2/jobs?per_page=30&page=1", {"total_count": 3, "jobs": jobs})
     queue_one(rt, **MITIGATION)
     assert tick(rt).exit_code == 0 and not merges(gh)
     assert "main CI evidence is unknown" in items(rt)[-1]["detail"]

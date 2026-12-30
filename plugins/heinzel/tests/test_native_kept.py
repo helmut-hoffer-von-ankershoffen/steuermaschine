@@ -12,7 +12,7 @@ from steuermaschine.native import runtime, using
 from steuermaschine_heinzel.native import kept, readmemo
 
 SHA = "a" * 40
-JOBS = "repos/o/r/actions/runs/7/attempts/1/jobs?per_page=100"
+JOBS = "repos/o/r/actions/runs/7/attempts/1/jobs?per_page=30&page=1"
 DONE = {"total_count": 1, "jobs": [{"status": "completed", "completed_at": "2026-01-01T10:00:00Z"}]}
 
 
@@ -67,6 +67,39 @@ def test_a_permanent_answer_is_asked_once_across_runners_and_old_files_go(tmp_pa
     os.utime(next(folder.iterdir()), (0, 0))
     kept.prune(folder, time.time())
     assert not list(folder.iterdir())
+
+
+def paged(*pages, status="completed"):
+    job = DONE["jobs"][0]
+    return {f"{JOBS.replace('100', '30')}&page={n}": {"total_count": sum(pages), "jobs": [
+        job | {"id": 100 * n + i, "status": status if n == len(pages) else "completed"} for i in range(count)]}
+        for n, count in enumerate(pages, 1)}
+
+
+def asked(folder, answers):
+    """One process reads every page; how many of them GitHub was asked for."""
+    fake = FakeGh()
+    for path, answer in answers.items():
+        fake.on(f"api {path}", answer)
+    reader = kept.Kept(fake, folder)
+    assert [json.loads(reader.run(["gh", "api", path]).out) for path in answers] == list(answers.values())
+    return len(fake.lines())
+
+
+def test_the_pages_of_a_finished_attempt_are_kept_once_all_were_read(tmp_path):
+    pages = paged(30, 30, 1)
+    assert [asked(tmp_path / "kept", pages) for _ in range(2)] == [3, 0]
+    next((tmp_path / "kept").iterdir()).unlink()  # one file lost: only that page is asked again, and kept again
+    assert [asked(tmp_path / "kept", pages) for _ in range(2)] == [1, 0]
+
+
+def test_no_page_is_kept_while_another_may_change_or_is_missing(tmp_path):
+    running = paged(30, 1, status="in_progress")
+    assert [asked(tmp_path / "kept", running) for _ in range(2)] == [2, 2]
+    first, second = paged(30, 1).items()
+    assert [asked(tmp_path / "kept", dict([first])) for _ in range(2)] == [1, 1]
+    moved = dict([first, (second[0], second[1] | {"total_count": 32})])
+    assert [asked(tmp_path / "kept", moved) for _ in range(2)] == [2, 2]
 
 
 def test_inside_a_command_the_runner_is_wrapped_once_and_restored(tmp_path):
