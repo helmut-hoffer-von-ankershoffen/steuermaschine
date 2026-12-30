@@ -729,6 +729,39 @@ def test_the_queue_tick_hook_runs_the_timer_with_the_main_failure_pin(monkeypatc
     assert calls and calls[0][1:4] == (NOW, {"databaseId": 1}, "ci.yml")
 
 
+def test_a_queue_tick_crossing_a_slot_boundary_can_cut_in_the_new_slot(drive, gh, tmp_path, monkeypatch):
+    from steuermaschine_heinzel.native.queue_lib import auto_arm, batch_queue
+    from steuermaschine_heinzel.native.queue_lib import queue_daemon as q
+
+    clock = drive.rt.providers.clock
+    clock.t = at(15, 29, 15)
+    monkeypatch.setattr(q, "time", SimpleNamespace(time=clock.now))
+    monkeypatch.setattr(q, "load", lambda: {"items": []})
+    monkeypatch.setattr(q, "log", drive.logs.append)
+    monkeypatch.setattr(q.hzlib, "load", lambda *_: None)
+    monkeypatch.setattr(q.hzlib, "note", drive.notes.append)
+    monkeypatch.setattr(q.core_facts, "at_main", lambda: SimpleNamespace(workflow_file="ci.yml"))
+    monkeypatch.setattr(q.sonar_main, "red", lambda _: "")
+    monkeypatch.setattr(q.sonar_main, "tick", lambda _: clock.sleep(50))
+    monkeypatch.setattr(t, "load_now", lambda _: 0.0)
+    for module in (q.unacquired, q.held_main, q.standstill, q.closed_rows, q.red_alarm, auto_arm):
+        monkeypatch.setattr(module, "tick", lambda *args: None)
+    monkeypatch.setattr(batch_queue, "batch_tick", lambda _: None)
+    for name in ("_main_rerun", "recheck_needs_work", "rebind_reviewed", "record_pin_hold", "merge_direct", "record_flaky_main",
+                 "record_stale", "record_release_workflows", "record_sm_main", "renew_beads", "record_asks", "record_beadlint", "record_stall_wake"):
+        monkeypatch.setattr(q, name, lambda *args, **kwargs: None)
+
+    facts_for(gh, [run(3, A), lane(4, A)])
+    state = tmp_path / t.STATE_FILE
+    state.write_text(json.dumps({"slot": t.slot_of(clock.now())}))
+    with using(drive.rt):
+        q.tick()
+
+    row = json.loads(state.read_text())
+    assert row["slot"] == t.slot_of(at(15, 30, 5))
+    assert row["action"] == "cut" and len(drive.spawned) == 1
+
+
 # ----------------------------------------------------------------------------- RCA 2026-12-21: RC due, mode mismatch
 def test_live_keeps_the_rc_due_since_while_the_cut_cannot_start_and_clears_it_while_a_drive_runs(drive, gh, tmp_path):
     from steuermaschine_heinzel.native.queue_lib import stall_wake

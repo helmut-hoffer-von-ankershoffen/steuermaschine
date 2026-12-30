@@ -1940,7 +1940,7 @@ def record_beadlint(now: float) -> None:
         log(f"bead lint alarm failed: {error!r}")
 
 
-def record_rc_timer(now: float) -> None:
+def record_rc_timer(now: float | None) -> None:
     """The RC timer (`native/rc_timer.py`): once per 15-minute slot in rc_timer_hours it logs whether it would cut a release
     candidate; with rc_timer = live it starts that one `sm release drive` (locked). A failure is logged, never stops merges."""
     try:
@@ -1950,8 +1950,12 @@ def record_rc_timer(now: float) -> None:
 
         # by name, as the ask alarm: an import statement would put the timer code into the review digest of every queue writer
         timer = importlib.import_module("steuermaschine_heinzel.native.rc_timer")
+        rt = runtime()
         ratings = sonar_main.red(SimpleNamespace(load=load))
-        timer.slot(runtime(), now, {**(load().get("main_failure") or {}), **({"sonar": ratings} if ratings else {})}, core_facts.at_main().workflow_file, log, hzlib.note)
+        pinned = {**(load().get("main_failure") or {}), **({"sonar": ratings} if ratings else {})}
+        workflow = core_facts.at_main().workflow_file
+        # Queue checks may have crossed a slot boundary since the tick started.
+        timer.slot(rt, rt.providers.clock.now() if now is None else now, pinned, workflow, log, hzlib.note)
     except Exception as error:  # noqa: BLE001 - the timer must never stop merges
         log(f"rc timer failed: {error!r}")
     try:  # a changed rc_timer setting the running daemon does not see: ALERT rc-timer-mode-mismatch until it restarts
@@ -2079,7 +2083,7 @@ def tick(now: float | None = None) -> None:
     every queued PR and the auto-revert of a red main (auto_arm.py; owner decision 2026-11-22), then the failed-check alarms."""
     from . import auto_arm
 
-    now = time.time() if now is None else now
+    tick_started = time.time() if now is None else now
     try:
         log(gh_budget.summary())  # the calls of the previous tick by caller: which loop spends the GitHub budget
         gh_budget.CALLS.clear()
@@ -2100,10 +2104,10 @@ def tick(now: float | None = None) -> None:
         batch_queue.batch_tick(SimpleNamespace(**globals()))
     except Exception as error:  # noqa: BLE001 - the batch queue is a shortcut; the single path stays
         log(f"batch queue failed: {error!r}")
-    rebind_reviewed(now)  # before the arms: a reviewed row whose new head only merged main is queued at it
+    rebind_reviewed(tick_started)  # before the arms: a reviewed row whose new head only merged main is queued at it
     auto_arm.tick(SimpleNamespace(**globals()))  # this module, also when loaded under another name
     try:  # after the arms: main_state may just have pinned or cleared a failure
-        record_pin_hold(now)
+        record_pin_hold(tick_started)
     except Exception as error:  # noqa: BLE001 - a note for readers; it never stops merges
         log(f"pin-hold check failed: {error!r}")
     try:  # after the arms: they recorded which queued PRs a red main holds
@@ -2111,7 +2115,7 @@ def tick(now: float | None = None) -> None:
     except Exception as error:  # noqa: BLE001 - a rerun is extra; it never stops merges
         log(f"held-main-rerun failed: {error!r}")
     try:  # after the reruns: what still holds every PR and no running job will change
-        standstill.tick(SimpleNamespace(**globals()), now)
+        standstill.tick(SimpleNamespace(**globals()), tick_started)
     except Exception as error:  # noqa: BLE001 - an alarm never stops merges
         log(f"standstill alarm failed: {error!r}")
     try:
@@ -2120,8 +2124,8 @@ def tick(now: float | None = None) -> None:
         log(f"dropping closed rows failed: {error!r}")
     red_alarm.tick(SimpleNamespace(**globals()))  # after the arms: what they marked needs work is named in this tick
     merge_direct()
-    record_flaky_main(now)
-    record_stale(now)  # after the merges: a slow GitHub read never delays them
+    record_flaky_main(tick_started)
+    record_stale(tick_started)  # after the merges: a slow GitHub read never delays them
     record_release_workflows()  # one conditional read: a broken Release tag, Publish, tail, chain, candidate or Dev build run
     record_sm_main()  # one conditional read: a red main of steuermaschine itself blocks every sm release
     try:  # before the timer: it cuts nothing while main's ratings are red
@@ -2130,9 +2134,9 @@ def tick(now: float | None = None) -> None:
         log(f"main-sonar alarm failed: {error!r}")
     record_rc_timer(now)  # shadow logs what it would cut; live starts one locked `sm release drive` of the RC
     renew_beads()  # after the timer: a held tracker cost it a decision (23 Dec 2026)
-    record_asks(now)
-    record_beadlint(now)
-    record_stall_wake(now)  # after the timer and every alarm of this tick: rc-due, coordinator-idle, the rationed wake
+    record_asks(tick_started)
+    record_beadlint(tick_started)
+    record_stall_wake(tick_started)  # after the timer and every alarm of this tick: rc-due, coordinator-idle, the rationed wake
 
 
 def train_tick(now: float | None = None) -> None:
