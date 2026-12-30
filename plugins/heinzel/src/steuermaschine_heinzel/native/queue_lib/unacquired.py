@@ -5,7 +5,9 @@ A run qualifies when EVERY job of its latest attempt that did not pass, the aggr
   annotation (main's newest completed push and macOS-lane runs, and the CI run of a queued PR's pinned head);
 - queued past the limit (setting queue_infra_queued_minutes, default 45): a job no runner took for that long, in a run
   where nothing else still runs, is cancelled ONCE per run (recorded before the request) and then counts as never
-  acquired: GitHub keeps such a job queued for hours (the macOS arm64 shortage, 2026-12-09);
+  acquired: GitHub keeps such a job queued for hours (the macOS arm64 shortage, 2026-12-09). The attempt cancelled so is
+  rerun also when other jobs of it failed by themselves (bead a1vk2): they go along that one time, for GitHub reruns
+  every failed job of a run together. The next attempt is judged by the rule above again;
 - for a queued PR's run only: its tool download failed in setup, so no test ran, or it only repeats such a job
   (setup_failure.py); or its test sessions ran out of their time and no test had failed (slow_machine.py), once, on its
   first attempt. Main and release PRs keep their first attempt.
@@ -46,6 +48,8 @@ from ..release_lib import candidate_capacity
 from . import core_facts, cut_off, hzlib, main_lanes, overrides, runner_lost, setup_failure, slow_machine, wire
 
 LIMIT = 2
+STALE = "queued past the limit"
+OWN_FAILURE = "failed by itself"  # beside a job this module cancelled: no infrastructure, rerun along with it once
 SETTLE_SECONDS = 600  # GitHub may still show the old failed checks this long after a request
 STATE = "unacquired_reruns"
 RED = ("failure", "cancelled", "timed_out", "startup_failure")
@@ -118,14 +122,19 @@ def _api(path: str) -> Any:
     return hzlib.ghj("api", path, default=None)
 
 
+def _cancelled_here(job: dict[str, Any], stale: tuple[str, ...]) -> bool:
+    """JOB is one of STALE, the jobs that waited when this module cancelled their run, and never ran a step."""
+    return job.get("name") in stale and job.get("conclusion") == "cancelled" and job.get("steps") == []
+
+
 def _infra(job: dict[str, Any], setup: bool, repo: str = hzlib.CORE, stale: tuple[str, ...] = (), lost: bool = False, first: bool = False) -> str:
     """Why JOB, which did not pass, says nothing about the code: "never acquired", "queued past the limit" (a job this
     module cancelled, STALE, that never ran a step), "runner-lost (runner R lost at T)" and "cut off (its limit of N min at T)"
     (only with LOST: main),
     "download failed in setup" (Core, only with SETUP), "too slow (...)" (the same, only on the FIRST attempt), "derived" (the coverage floor repeating its Coverage job), or ""
     for anything else or unreadable."""
-    if job.get("name") in stale and job.get("conclusion") == "cancelled" and job.get("steps") == []:
-        return "queued past the limit"
+    if _cancelled_here(job, stale):
+        return STALE
     if _not_acquired(job, repo):
         return "never acquired"
     if lost and (evidence := runner_lost.job_lost(job, repo, _api)):
@@ -171,11 +180,14 @@ def _aggregates(repo: str, jobs: list[dict[str, Any]], infra: dict[str, str]) ->
 
 
 def infra_jobs(q: Any, run_id: int, attempt: int, sha: str, setup: bool, repo: str = hzlib.CORE, lost: bool = False) -> dict[str, str]:
-    """{name: why} of the jobs that did not pass, when EVERY one of them is infrastructure; {} otherwise."""
+    """{name: why} of the jobs that did not pass, when EVERY one of them is infrastructure, or when this module cancelled
+    ATTEMPT for want of a runner (the others are then OWN_FAILURE); {} otherwise."""
     jobs = _jobs(q, repo, run_id, attempt)
     if not jobs or any(job.get("status") != "completed" or job.get("head_sha") != sha for job in jobs):
         return {}
-    stale = tuple((q.load().get(STATE, {}).get(str(run_id)) or {}).get("stale", {}).get("jobs") or ())
+    cancelled = (q.load().get(STATE, {}).get(str(run_id)) or {}).get("stale", {})
+    stale = tuple(cancelled.get("jobs") or ())
+    ours = cancelled.get("attempt") == attempt and any(_cancelled_here(job, stale) for job in jobs)
     aggregate = core_facts.aggregate() if repo == hzlib.CORE else ""
     found: dict[str, str] = {}
     later: list[dict[str, Any]] = []
@@ -186,11 +198,13 @@ def infra_jobs(q: Any, run_id: int, attempt: int, sha: str, setup: bool, repo: s
         if not why and repo != hzlib.CORE:
             later.append(job)  # perhaps the aggregate: judged once the infrastructure jobs are known
             continue
-        if not why:
+        if not why and not ours:
             return {}
-        found[str(job["name"])] = why
-    if later and {str(job["name"]) for job in later} - _aggregates(repo, jobs, found):
+        found[str(job["name"])] = why or OWN_FAILURE
+    real = {str(job["name"]) for job in later} - (_aggregates(repo, jobs, found) if later else set())
+    if real and not ours:
         return {}
+    found |= dict.fromkeys(sorted(real), OWN_FAILURE)
     return found if set(found.values()) - {"derived"} else {}
 
 

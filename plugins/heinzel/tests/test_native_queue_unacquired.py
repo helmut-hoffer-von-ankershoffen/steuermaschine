@@ -366,6 +366,47 @@ def test_a_main_job_queued_past_the_limit_is_cancelled_once_then_its_run_is_reru
     assert unacquired.why_lines(q(), now=NOW + 2 * 86400) == []
 
 
+def cancelled_beside_real_failures(hub):
+    """Core's run 52708840043: cancelled for want of a runner while the unit tests and the scan had failed by themselves."""
+    stuck(hub)
+    unacquired.tick(q())
+    assert hub.sent.pop() == ("run", "cancel", "9", "-R", hub.repo)
+    hub.run.update(status="completed", conclusion="failure")
+    hub.rows[0].update(status="completed", conclusion="failure")
+    hub.jobs = [hub.job(1, "macos", "cancelled", []), hub.job(4, "unit", "failure", [{"name": "pytest"}]),
+                hub.job(5, "scan", "failure", [{"name": "scan"}]), hub.job(3, "fine", "success", [{"name": "x"}])]
+    hub.annotations = [{"annotation_level": "failure", "message": "Process completed with exit code 1."}]
+
+
+def test_a_run_cancelled_here_is_rerun_beside_real_failures_and_only_that_attempt(hub, audit):
+    cancelled_beside_real_failures(hub)
+    unacquired.tick(q())
+    unacquired.tick(q())
+    assert hub.sent == [("run", "rerun", "9", "--failed", "-R", hzlib.CORE)]
+    assert "queued past the limit: macos; failed by itself: unit, scan; requested" in hub.notes[1]
+    hub.run["run_attempt"] = hub.rows[0]["attempt"] = 2
+    unacquired.tick(q())  # still red, cancelled again by somebody else or failed again: nobody's queue wait any more
+    hub.jobs[0].update(conclusion="failure", steps=[{"name": "pytest"}])
+    unacquired.tick(q())
+    assert len(hub.sent) == 1 and qd.load()[unacquired.STATE]["9"]["attempts"] == [1]
+
+
+def test_a_queued_pr_waits_while_its_run_cancelled_here_is_rerun_beside_a_real_failure(hub, audit):
+    hub.rows[0]["event"] = "pull_request"
+    cancelled_beside_real_failures(hub)
+    red = [{"name": "scan", "detailsUrl": f"https://github.com/{hzlib.CORE}/actions/runs/9/job/5"}]
+    assert unacquired.holds(q(), item(), red) and hub.sent == [("run", "rerun", "9", "--failed", "-R", hzlib.CORE)]
+    hub.run["run_attempt"] = 2
+    assert not unacquired.holds(q(), item(), red) and len(hub.sent) == 1
+
+
+def test_real_failures_without_the_cancelled_job_are_not_rerun(hub, audit):
+    cancelled_beside_real_failures(hub)
+    hub.jobs[0].update(conclusion="failure", steps=[{"name": "pytest"}])  # a runner took it before the cancel arrived
+    unacquired.tick(q())
+    assert hub.sent == []
+
+
 @pytest.mark.parametrize("created, other", [("2026-12-09T10:30:00Z", "completed"), (HOURS_AGO, "in_progress"), ("", "completed")])
 def test_a_young_queue_wait_or_a_job_still_running_cancels_nothing(hub, audit, created, other):
     stuck(hub, created, other)
@@ -411,3 +452,14 @@ def test_steuermaschine_required_job_that_ran_beside_it_is_a_real_failure(hub, a
     sm_run(hub, monkeypatch, check_started="2026-12-09T08:50:00Z")  # started before the lost job ended: not the aggregate
     unacquired.tick(q())
     assert hub.sent == []
+
+
+def test_steuermaschines_run_cancelled_here_is_rerun_beside_a_real_failure_without_naming_the_aggregate(hub, audit, monkeypatch):
+    sm_run(hub, monkeypatch)
+    hub.annotations = []
+    hub.jobs.append(hub.job(4, "Types", "failure", [{"name": "mypy"}]) | {"started_at": "2026-12-09T08:50:00Z"})
+    unacquired.tick(q())
+    assert hub.sent == []  # nothing of it was cancelled here
+    qd.update(**{unacquired.STATE: {"9": {"attempts": [], "at": 0, "stale": {"at": 1, "jobs": ["Test (macos-15)"], "attempt": 1}}}})
+    unacquired.tick(q())
+    assert len(hub.sent) == 1 and "queued past the limit: Test (macos-15); failed by itself: Types; requested" in hub.notes[0]

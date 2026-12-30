@@ -425,8 +425,9 @@ Infrastructure reruns (`queue_lib/unacquired.py`) need no operator. Each queue t
 steuermaschine's newest main run, or of a queued PR's run, when every job that did not pass never got a runner (GitHub's
 not-acquired annotation; the aggregate, `CI OK` or `check` with `TEST: abandoned`, only repeats it), at most twice per
 run. A job queued without a runner longer than `queue_infra_queued_minutes` (45) while nothing else of its run runs gets
-its run cancelled once, then rerun the same way. Never a release/* run (the candidate's first-attempt rule), never main
-during a release, never a job that ran a step and failed. Each step goes to the queue log, the notes and
+its run cancelled once, then rerun, also when other jobs of that attempt had failed by themselves: they go along that
+one time. Never a release/* run (the candidate's first-attempt rule), never main during a release, and otherwise never a
+job that ran a step and failed. Each step goes to the queue log, the notes and
 `overrides.jsonl` (gate `infra-rerun`); `sm queue why` lists the last day's. A `needs work` row whose checks run again
 (or are green) at its unchanged pinned head is queued again with its flags. `sm pr update N` queues a queued PR again
 at the pushed merge commit with its flags (`--fixes-main`, `--bead`, `--after`, an override, and the operator's guard
