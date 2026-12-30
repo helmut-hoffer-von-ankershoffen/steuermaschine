@@ -118,8 +118,9 @@ class Kept:
         file = self._folder / hashlib.sha256(json.dumps(words).encode()).hexdigest()
         with contextlib.suppress(OSError, UnicodeError):
             out = file.read_text(encoding="utf-8")
-            os.utime(file)
-            self._page(words, file, out)  # a list with one page's file gone is kept again as a whole
+            with contextlib.suppress(OSError):
+                os.utime(file)
+                self._again(words, file, out)
             return SimpleNamespace(rc=0, out=out, err="")
         found = self._inner.run(argv, cwd=cwd, timeout=timeout, env=env)
         out = getattr(found, "out", "")
@@ -129,6 +130,12 @@ class Kept:
                 for part, text in whole.items():
                     self._save(part, text)
         return found
+
+    def _again(self, words: list[str], file: Path, out: str) -> None:
+        """Remember a page read from disk; a page of its list whose file is gone is kept again, whichever it was."""
+        for part, text in self._page(words, file, out).items():
+            if not part.exists():
+                self._save(part, text)
 
     def _page(self, words: list[str], file: Path, out: str) -> dict[Path, str]:
         """Remember OUT, one page of a job list; the files of all its pages once they are one permanent list, else {}."""

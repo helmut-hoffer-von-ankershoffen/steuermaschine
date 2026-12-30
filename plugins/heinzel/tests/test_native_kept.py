@@ -71,7 +71,7 @@ def test_a_permanent_answer_is_asked_once_across_runners_and_old_files_go(tmp_pa
 
 def paged(*pages, status="completed"):
     job = DONE["jobs"][0]
-    return {f"{JOBS.replace('100', '30')}&page={n}": {"total_count": sum(pages), "jobs": [
+    return {f"{JOBS.removesuffix('&page=1')}&page={n}": {"total_count": sum(pages), "jobs": [
         job | {"id": 100 * n + i, "status": status if n == len(pages) else "completed"} for i in range(count)]}
         for n, count in enumerate(pages, 1)}
 
@@ -86,10 +86,13 @@ def asked(folder, answers):
     return len(fake.lines())
 
 
-def test_the_pages_of_a_finished_attempt_are_kept_once_all_were_read(tmp_path):
+@pytest.mark.parametrize("lost", [1, 2, 3])
+def test_the_pages_of_a_finished_attempt_are_kept_once_all_were_read(tmp_path, lost):
     pages = paged(30, 30, 1)
     assert [asked(tmp_path / "kept", pages) for _ in range(2)] == [3, 0]
-    next((tmp_path / "kept").iterdir()).unlink()  # one file lost: only that page is asked again, and kept again
+    gone = json.dumps(list(pages.values())[lost - 1])
+    next(file for file in (tmp_path / "kept").iterdir() if file.read_text(encoding="utf-8") == gone).unlink()
+    # one file lost, whichever: only that page is asked again, and kept again
     assert [asked(tmp_path / "kept", pages) for _ in range(2)] == [1, 0]
 
 
