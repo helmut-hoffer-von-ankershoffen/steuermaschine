@@ -215,7 +215,7 @@ def rc_world(*, diff=None, lanes=None, version=RC, base_jobs=True, bump=None):
     ev = rc_evidence(version)
     table, _get, _download, _pins = cand.verify_world()
     table.update({"actions/runs/9": ev["run"], "pulls/5": ev["pr"],
-                  "actions/runs/9/attempts/1/jobs?per_page=100&page=1": {"total_count": len(ev["jobs"]), "jobs": ev["jobs"]}})
+                  "actions/runs/9/attempts/1/jobs?per_page=30&page=1": {"total_count": len(ev["jobs"]), "jobs": ev["jobs"]}})
     archive = archive_bytes(ev["proof"])
     if diff is not None:
         table[f"compare/{B}...{H}"] = diff
@@ -264,8 +264,8 @@ def base_world(base, push_skip=(), lane_skip=(), push=None, lane=None):
         return {"total_count": len(rows), "jobs": rows}
     push = [*BASE_PUSH, "Dispatch the coalesced macOS main run", "CI OK"] if push is None else push
     lane = [*BASE_MACOS, "CI OK"] if lane is None else lane
-    return {"actions/runs/70/attempts/1/jobs?per_page=100&page=1": push if isinstance(push, dict) else jobs(push, set(push_skip)),
-            "actions/runs/90/attempts/1/jobs?per_page=100&page=1": lane if isinstance(lane, dict) else jobs(lane, set(lane_skip))}
+    return {"actions/runs/70/attempts/1/jobs?per_page=30&page=1": push if isinstance(push, dict) else jobs(push, set(push_skip)),
+            "actions/runs/90/attempts/1/jobs?per_page=30&page=1": lane if isinstance(lane, dict) else jobs(lane, set(lane_skip))}
 
 
 def test_verify_accepts_a_release_bump_rc_on_a_green_base(monkeypatch):
@@ -401,7 +401,7 @@ def with_run(world, run, jobs=None):
     runs = [run, *table[path]["workflow_runs"]]
     table[path] = {"total_count": len(runs), "workflow_runs": runs}
     if jobs is not None:
-        table["actions/runs/95/attempts/1/jobs?per_page=100&page=1"] = {"total_count": len(jobs), "jobs": [
+        table["actions/runs/95/attempts/1/jobs?per_page=30&page=1"] = {"total_count": len(jobs), "jobs": [
             {"id": i, "name": n, "run_id": 95, "run_attempt": 1, "head_sha": B, "status": "completed", "conclusion": c}
             for i, (n, c) in enumerate(jobs.items(), start=1)]}
     return world
@@ -434,7 +434,7 @@ def test_a_red_run_on_the_base_stays_red_while_it_is_rerun():
 
 def test_unreadable_job_pages_refuse():
     table, get, download = rc_world(diff=compare())
-    del table["actions/runs/90/attempts/1/jobs?per_page=100&page=1"]
+    del table["actions/runs/90/attempts/1/jobs?per_page=30&page=1"]
     with pytest.raises(rc.CandidateError, match="the full one is required"):
         rc.verify(get, download, cand.EXPECTED, POLICY)
 

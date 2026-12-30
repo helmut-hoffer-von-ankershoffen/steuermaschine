@@ -58,7 +58,7 @@ def world(tool, home, monkeypatch):
     }
     prefix = f"repos/{q.hzlib.CORE}"
     endpoints = {f"{prefix}/git/ref/heads/main": "tip", f"{prefix}/actions/runs/{RUN}": "run",
-                 f"{prefix}/actions/runs/{RUN}/attempts/1/jobs?per_page=100": "jobs",
+                 f"{prefix}/actions/runs/{RUN}/attempts/1/jobs?per_page=30&page=1": "jobs",
                  f"{prefix}/check-runs/{JOB}": "check",
                  f"{prefix}/check-runs/{JOB}/annotations?per_page=100": "annotations"}
     calls = []
@@ -68,8 +68,8 @@ def world(tool, home, monkeypatch):
         if args[:2] == ("run", "list"):
             return rows
         assert args[0] == "api" and not any(a in args for a in ("--method", "-X", "-f", "-F"))
-        if args[1] == f"{prefix}/actions/runs/41/jobs?per_page=100":
-            return {"jobs": [{"name": "Historical failure", "conclusion": "failure"}]}
+        if args[1] == f"{prefix}/actions/runs/41/jobs?per_page=30&page=1":
+            return {"total_count": 1, "jobs": [{"name": "Historical failure", "conclusion": "failure"}]}
         return copy.deepcopy(responses.get(endpoints.get(args[1]), default))
 
     monkeypatch.setattr(q.hzlib, "ghj", read)

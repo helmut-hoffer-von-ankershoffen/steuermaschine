@@ -233,6 +233,11 @@ def timeless(value):
 def test_native_does_what_the_old_step_runner_did(name, tmp_path, monkeypatch):
     old = json.loads((TRANSCRIPTS / f"{name}.json").read_text())
     gh = FakeGh()
+    # The jobs of a run are read in pages of 30 and need GitHub's count (run_jobs.py); the old step runner asked for 100 at once.
+    recorded = [[call[0], call[1].replace("per_page=100", "per_page=30&page=1")] if "/jobs?" in call[1] else call for call in old["gh_calls"]]
+    for answer in old["gh_rules"].values():
+        if isinstance(answer, dict) and "jobs" in answer:
+            answer["total_count"] = len(answer["jobs"])
     for needle, answer in old["gh_rules"].items():
         gh.on(needle, *(answer[SEQ] if isinstance(answer, dict) and SEQ in answer else [answer]))
     rt = make(tmp_path, monkeypatch, gh)
@@ -266,7 +271,7 @@ def test_native_does_what_the_old_step_runner_did(name, tmp_path, monkeypatch):
     assert out.exit_code == old["exit"] == doc["exit"], out
     # The price read before a first cut is newer than the old step runner (test_native_release_auto_retry.py).
     calls = [call for call in gh.calls if not any("_priced_model.py" in part for part in call)]
-    assert [call[1:] for call in calls] == old["gh_calls"] and all(call[0] == "gh" for call in calls)  # the same reads and writes, in the same order
+    assert [call[1:] for call in calls] == recorded and all(call[0] == "gh" for call in calls)  # the same reads and writes, in the same order
     was_stopped = next((line.removeprefix("STOPPED: ") for line in old["stderr"] if line.startswith("STOPPED: ")), "")
     assert timeless(doc["lines"]) == timeless([translate(line) for line in old["stdout"] + [e for e in old["stderr"] if not e.startswith("STOPPED: ")]])
     assert doc["stopped"] == translate(was_stopped)

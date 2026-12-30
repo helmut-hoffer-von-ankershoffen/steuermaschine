@@ -218,9 +218,9 @@ def test_pagination_exhausts_and_refuses_missing_or_duplicate_entries(pending, m
     def api(url):
         page = int(url.rsplit('=', 1)[1])
         pages.append(page)
-        return {'total_count': 101, 'jobs': [{'id': i} for i in (range(1, 101) if page == 1 else [101])]}
+        return {'total_count': 31, 'jobs': [{'id': i} for i in (range(1, 31) if page == 1 else [31])]}
     monkeypatch.setattr(mod, 'api', api)
-    assert len(mod.paginated('jobs', 'jobs')) == 101 and pages == [1, 2]
+    assert len(mod.paginated('jobs', 'jobs')) == 31 and pages == [1, 2]
     monkeypatch.setattr(mod, 'api', lambda _: {'total_count': 2, 'jobs': [{'id': 1}, {'id': 1}]})
     with pytest.raises(mod.InvalidRejection):
         mod.paginated('jobs', 'jobs')

@@ -4,7 +4,8 @@ The queue asked for the jobs of the same finished run attempts about 60 times in
 process runner answers these reads from a file in the state directory; everything else passes through untouched:
 
 - the jobs of one run attempt, once every job is completed and the last one ended `SETTLED` ago (GitHub creates a
-  dependent job only when its needs are done, so a young all-completed list may still grow);
+  dependent job only when its needs are done, so a young all-completed list may still grow). A list read in pages is
+  judged as a whole, and its pages are kept together: one finished page says nothing about the others;
 - the log of one job (there is none before the job ended);
 - a `compare` of two full commit ids, and `contents` at a full commit id.
 
@@ -37,6 +38,7 @@ KEEP = 7 * 24 * 3600
 LIMIT = 8 * 1024 * 1024
 SHA = "[0-9a-f]{40}"
 ATTEMPT_JOBS = re.compile(r"actions/runs/\d+/attempts/\d+/jobs")
+PAGE = re.compile(r"&page=(\d+)$")
 JOB_LOG = re.compile(r"actions/jobs/\d+/logs")
 COMPARE = re.compile(rf"compare/{SHA}\.\.\.{SHA}")
 CONTENTS = re.compile(r"contents/.+")
@@ -102,6 +104,7 @@ class Kept:
 
     def __init__(self, inner: Any, folder: Path) -> None:
         self._inner, self._folder = inner, folder
+        self._pages: dict[tuple[str, ...], dict[int, tuple[Path, str]]] = {}  # job lists read page by page
 
     @property
     def real(self) -> Any:
@@ -115,14 +118,41 @@ class Kept:
         file = self._folder / hashlib.sha256(json.dumps(words).encode()).hexdigest()
         with contextlib.suppress(OSError, UnicodeError):
             out = file.read_text(encoding="utf-8")
-            os.utime(file)
+            with contextlib.suppress(OSError):
+                os.utime(file)
+                self._again(words, file, out)
             return SimpleNamespace(rc=0, out=out, err="")
         found = self._inner.run(argv, cwd=cwd, timeout=timeout, env=env)
         out = getattr(found, "out", "")
-        if getattr(found, "rc", 1) == 0 and len(out) <= LIMIT and permanent(argv, out, time.time()):
+        if getattr(found, "rc", 1) == 0 and len(out) <= LIMIT:
+            whole = {file: out} if permanent(argv, out, time.time()) else self._page(words, file, out)
             with contextlib.suppress(OSError, UnicodeError):
-                self._save(file, out)
+                for part, text in whole.items():
+                    self._save(part, text)
         return found
+
+    def _again(self, words: list[str], file: Path, out: str) -> None:
+        """Remember a page read from disk; a page of its list whose file is gone is kept again, whichever it was."""
+        for part, text in self._page(words, file, out).items():
+            if not part.exists():
+                self._save(part, text)
+
+    def _page(self, words: list[str], file: Path, out: str) -> dict[Path, str]:
+        """Remember OUT, one page of a job list; the files of all its pages once they are one permanent list, else {}."""
+        number = next((int(found[1]) for word in words if (found := PAGE.search(word))), 0)
+        if not number or not ATTEMPT_JOBS.fullmatch(endpoint(words)[0]):
+            return {}
+        pages = self._pages.setdefault(tuple(PAGE.sub("", word) for word in words), {})
+        pages[number] = file, out
+        try:
+            read = [json.loads(text) for _, text in pages.values()]
+            jobs = [job for page in read for job in page["jobs"]]
+            if len({page["total_count"] for page in read}) != 1 or len({job["id"] for job in jobs}) != len(jobs):
+                return {}
+        except (ValueError, KeyError, TypeError):
+            return {}
+        whole = json.dumps({"total_count": read[0]["total_count"], "jobs": jobs})
+        return dict(pages.values()) if permanent(words, whole, time.time()) else {}
 
     def _save(self, file: Path, out: str) -> None:
         self._folder.mkdir(parents=True, exist_ok=True)

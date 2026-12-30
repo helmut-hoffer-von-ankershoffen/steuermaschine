@@ -242,7 +242,7 @@ def test_main_red_jobs_uses_latest_red_run_then_the_pin(tool, lib, home, monkeyp
     q = tool("hz-queue")
     sha = "e" * 40
     runs = [{"status": "completed", "conclusion": "failure", "databaseId": 5, "headSha": sha}]
-    jobs = {"jobs": [{"name": "CI OK", "conclusion": "failure"}, {"name": "E2E web-2", "conclusion": "failure"}, {"name": "Lint", "conclusion": "success"}]}
+    jobs = {"total_count": 3, "jobs": [{"name": "CI OK", "conclusion": "failure"}, {"name": "E2E web-2", "conclusion": "failure"}, {"name": "Lint", "conclusion": "success"}]}
     monkeypatch.setattr(lib, "ghj", lambda *a, default=None: runs if a[0] == "run" else jobs)
     assert q.main_red_jobs() == {"run": 5, "sha": sha, "jobs": ["E2E web-2"]}
     runs[0]["conclusion"] = "success"
@@ -282,7 +282,7 @@ class RerunWorld:
         if path.endswith("actions/runs/5"):
             return self.run
         for number, jobs in self.attempts.items():
-            if path.endswith(f"runs/5/attempts/{number}/jobs?per_page=100"):
+            if path.endswith(f"runs/5/attempts/{number}/jobs?per_page=30&page=1"):
                 return {"total_count": len(jobs), "jobs": jobs}
         return default
 
@@ -349,7 +349,7 @@ def test_a_red_latest_run_is_still_read_from_its_latest_jobs(tool, lib, home, mo
     q = tool("hz-queue")
     w = RerunWorld(lib, monkeypatch)
     w.push["conclusion"] = "failure"
-    assert q.main_red_jobs() == {} and w.reads[-1].endswith("runs/5/jobs?per_page=100")
+    assert q.main_red_jobs() == {} and w.reads[-1].endswith("runs/5/jobs?per_page=30&page=1")
 
 
 def test_without_for_a_known_failing_job_proposes_the_line_and_queues_nothing(q, monkeypatch, capsys):

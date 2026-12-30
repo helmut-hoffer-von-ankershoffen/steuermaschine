@@ -26,6 +26,8 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
+from . import run_jobs
+
 CAUSE = "runner-lost"
 MESSAGE = "The self-hosted runner lost communication with the server."
 TEXT = (f"{MESSAGE} Verify the machine is running and has a healthy network connection. Anything in your workflow that "
@@ -93,7 +95,7 @@ def run_lost(jobs: list[dict[str, Any]], repo: str, api: Api, aggregate: str = "
 def attempt_jobs(repo: str, run_id: int, attempt: int, api: Api) -> list[dict[str, Any]] | None:
     """Every job of one attempt of a run, or None when the list is unreadable or incomplete."""
     try:
-        payload = api(f"repos/{repo}/actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100")
+        payload = run_jobs.read(api, f"repos/{repo}/actions/runs/{run_id}/attempts/{attempt}")
     except Exception:  # noqa: BLE001 - unreadable: no evidence
         return None
     if not isinstance(payload, dict) or not isinstance(payload.get("jobs"), list) or payload.get("total_count") != len(payload["jobs"]):

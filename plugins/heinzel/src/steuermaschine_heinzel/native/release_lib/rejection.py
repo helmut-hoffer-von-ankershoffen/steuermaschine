@@ -19,7 +19,7 @@ from typing import Any
 from steuermaschine.github.logs import job_log
 
 from ... import state as statedir  # the plugin's state paths
-from ..queue_lib import hzlib
+from ..queue_lib import hzlib, run_jobs
 
 VERSION = '0.9.16'
 HEAD = '53218549a225089a7c8fd0c315f05f57b89926cc'
@@ -231,14 +231,15 @@ def paginated(endpoint: str, key: str) -> list[Any]:
     result: list[Any] = []
     seen: set[int] = set()
     total: int | None = None
+    size = run_jobs.PAGE if key == 'jobs' else 100
     for page in range(1, 102):
-        data = api(f'{endpoint}{"&" if "?" in endpoint else "?"}per_page=100&page={page}')
+        data = api(f'{endpoint}{"&" if "?" in endpoint else "?"}per_page={size}&page={page}')
         count, rows = data.get('total_count'), data.get(key)
         if type(count) is not int or count < 0 or count > 10000 or not isinstance(rows, list):
             raise InvalidRejection('unknown or incomplete paginated evidence')
         if total is None:
             total = count
-        if total != count or len(rows) > 100:
+        if total != count or len(rows) > size:
             raise InvalidRejection('publication inventory changed during pagination')
         for row in rows:
             identity = row.get('id') if isinstance(row, dict) else None

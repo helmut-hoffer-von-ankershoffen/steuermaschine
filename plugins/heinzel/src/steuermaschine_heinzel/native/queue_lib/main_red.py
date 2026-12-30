@@ -154,8 +154,7 @@ def main_failure(q: Any) -> dict[str, Any]:
     wanted = red.get("attempts") or {"": red["jobs"]}
     failed: list[dict[str, Any]] = []
     for attempt, names in wanted.items():
-        path = f"attempts/{attempt}/jobs" if attempt else "jobs"
-        payload = hzlib.ghj("api", f"repos/{hzlib.CORE}/actions/runs/{red['run']}/{path}?per_page=100", default=None)
+        payload = hzlib.jobs_payload(hzlib.CORE, red["run"], attempt or None)
         jobs = payload.get("jobs") if isinstance(payload, dict) else None
         if not isinstance(jobs, list):
             return {}

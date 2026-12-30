@@ -192,7 +192,7 @@ def test_why_main_says_not_judged_yet_while_a_run_is_going_and_red_only_for_a_fa
     commands.on(["gh", "run", "list"], Result(0, json.dumps(runs)))
     commands.on(["gh", "api"], Result(1, "", "HTTP 404"))
     commands.on(["gh", "api", f"repos/{OWNER}/heinzel/git/ref/heads/main"], Result(0, json.dumps({"object": {"sha": MAIN, "type": "commit"}})))
-    commands.on(["gh", "api", f"repos/{OWNER}/heinzel/actions/runs/500/attempts/1/jobs?per_page=100"],
+    commands.on(["gh", "api", f"repos/{OWNER}/heinzel/actions/runs/500/attempts/1/jobs?per_page=30&page=1"],
                 Result(0, json.dumps(jobs(500, LINUX, LINUX[0] if open_run == "failed" else ""))))
     out = invoke(runtime_for(tmp_path, commands), ["why", "main"])
     assert out.exit_code == 0, out

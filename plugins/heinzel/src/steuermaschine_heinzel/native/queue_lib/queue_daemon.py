@@ -778,7 +778,7 @@ def main_is_green() -> bool:
 
 def attempt_jobs(run_id: int, attempt: int) -> list[dict] | None:
     """Every job of one attempt of a core main run, or None when the listing is incomplete or malformed."""
-    payload = hzlib.ghj("api", f"repos/{hzlib.CORE}/actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100", default=None)
+    payload = hzlib.jobs_payload(hzlib.CORE, run_id, attempt)
     if not isinstance(payload, dict) or type(payload.get("total_count")) is not int:
         return None
     jobs = payload.get("jobs")
@@ -1475,7 +1475,7 @@ def main_red_jobs() -> dict:
         run = pinned
     else:
         return rerun_pass_failure(done[0]) if done else {}
-    payload = hzlib.ghj("api", f"repos/{hzlib.CORE}/actions/runs/{run['databaseId']}/jobs?per_page=100", default={}) or {}
+    payload = hzlib.jobs_payload(hzlib.CORE, run["databaseId"])
     jobs = payload.get("jobs") if isinstance(payload, dict) else None
     if not isinstance(jobs, list) or not jobs:
         return {}

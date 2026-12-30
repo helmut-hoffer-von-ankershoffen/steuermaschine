@@ -1828,7 +1828,7 @@ def rerun_failed_candidate(tag: str, number: int) -> bool:
                   f"then fix forward and `sm release resume {tag.removeprefix('v')} --recut --reason TEXT`, or, for an "
                   "infrastructure-only failure, one more rerun: --override first-attempt --reason TEXT")
         return False
-    jobs = (hzlib.ghj("api", f"repos/{CORE}/actions/runs/{run['id']}/attempts/{attempt}/jobs?per_page=100", default={}) or {}).get("jobs") or []
+    jobs = (hzlib.jobs_payload(CORE, run["id"], attempt) or {}).get("jobs") or []
     ignored = {core_facts.aggregate(), release_candidate.BROWSER_JOURNEY}  # neither blocks by itself
     failed = sorted(str(job.get("name")) for job in jobs
                     if job.get("conclusion") in {"failure", "cancelled", "timed_out"} and job.get("name") not in ignored)
@@ -2417,7 +2417,7 @@ def rerun_rejection(replace_run: int, identity: dict, reason: str | None) -> dic
         raise Stop("rerun replacement requires a completed non-success original attempt")
     if not isinstance(reason, str) or not reason.strip():
         raise Stop("rerun replacement requires --replace-reason")
-    listed = hzlib.ghj("api", f"repos/{CORE}/actions/runs/{replace_run}/attempts/{attempt}/jobs?per_page=100", default=None)
+    listed = hzlib.jobs_payload(CORE, replace_run, attempt)
     jobs = listed.get("jobs") if isinstance(listed, dict) else None
     if (not isinstance(jobs, list) or not jobs
             or any(not isinstance(job, dict) or job.get("run_attempt") != attempt for job in jobs)):

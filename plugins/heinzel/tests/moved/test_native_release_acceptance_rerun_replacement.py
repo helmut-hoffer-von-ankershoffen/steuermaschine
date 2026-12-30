@@ -52,8 +52,8 @@ def fake(monkeypatch, rel, latest, original=None, jobs=JOBS, calls=None):
             return latest
         if path == f"repos/{core}/actions/runs/7/attempts/1":
             return original
-        if path == f"repos/{core}/actions/runs/7/attempts/1/jobs?per_page=100":
-            return {"jobs": jobs}
+        if path == f"repos/{core}/actions/runs/7/attempts/1/jobs?per_page=30&page=1":
+            return {"total_count": len(jobs or ()), "jobs": jobs}
         raise AssertionError(f"unexpected gh call {args}")
 
     monkeypatch.setattr(rel.hzlib, "ghj", ghj)

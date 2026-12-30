@@ -4,7 +4,7 @@ import re
 
 from steuermaschine.github import logs
 
-from ..queue_lib import core_policy, hzlib, job_proof, release_candidate
+from ..queue_lib import core_policy, hzlib, job_proof, release_candidate, run_jobs
 from . import wire  # moved: records, processes and what used to be separate scripts
 
 # Source qualification: the workflow and the job inventory are Core's reviewed release policy at the exact release head
@@ -47,7 +47,7 @@ def without_api_check_runs(get, names: frozenset[str]):
 
     The raw pages go through the reviewed reader's job_inventory first (totals, pagination, unique IDs), so the
     filtered view is one complete page. Every other job, missing name, extra name or short matrix still refuses."""
-    pattern = re.compile(r"actions/runs/([1-9][0-9]*)/attempts/([1-9][0-9]*)/jobs\?per_page=100&page=([1-9][0-9]*)")
+    pattern = re.compile(rf"actions/runs/([1-9][0-9]*)/attempts/([1-9][0-9]*)/jobs\?per_page={run_jobs.PAGE}&page=([1-9][0-9]*)")
 
     def reader(path: str):
         found = pattern.fullmatch(path)
@@ -163,9 +163,8 @@ def _require(condition: object, message: str) -> None:
 
 
 def _jobs(get, run_id: int, attempt: int) -> list[dict]:
-    data = get(f"actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100&page=1")
-    _require(isinstance(data, dict) and isinstance(data.get("jobs"), list) and data.get("total_count") == len(data["jobs"])
-             and all(isinstance(j, dict) and isinstance(j.get("name"), str) for j in data["jobs"]),
+    data = run_jobs.read(get, f"actions/runs/{run_id}/attempts/{attempt}")
+    _require(data is not None and all(isinstance(j, dict) and isinstance(j.get("name"), str) for j in data["jobs"]),
              f"attempt {attempt} job list incomplete")
     names = [j["name"] for j in data["jobs"]]
     _require(len(names) == len(set(names)), f"attempt {attempt} has duplicate job names")

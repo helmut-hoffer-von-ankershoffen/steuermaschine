@@ -232,7 +232,7 @@ def verify_world(mutate=None):
              "actions/runs/9/artifacts?per_page=100": {"total_count": 1, "artifacts": [
                  {"name": rc.ARTIFACT, "expired": False, "id": 3, "workflow_run": {"id": 9, "head_sha": H}}]}}
     jobs = ev["jobs"]
-    table["actions/runs/9/attempts/1/jobs?per_page=100&page=1"] = {"total_count": len(jobs), "jobs": jobs}
+    table["actions/runs/9/attempts/1/jobs?per_page=30&page=1"] = {"total_count": len(jobs), "jobs": jobs}
     if mutate:
         mutate(table)
     return table, (lambda p: table[p]), (lambda i: archive), pins

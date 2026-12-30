@@ -56,8 +56,8 @@ def candidate(monkeypatch, *, attempt=1, jobs=("End-to-end web-2 (macos-latest)"
             return {"headRefOid": "a" * 40}
         if "/workflows/" in path:
             return {"workflow_runs": [run] * runs}
-        if path.endswith("/jobs?per_page=100"):
-            return {"jobs": [{"name": name, "conclusion": "failure"} for name in jobs]}
+        if path.endswith("/jobs?per_page=30&page=1"):
+            return {"total_count": len(jobs), "jobs": [{"name": name, "conclusion": "failure"} for name in jobs]}
         return {**run, "status": "queued", "run_attempt": attempt + 1} if posted else run
 
     monkeypatch.setattr(hzlib, "ghj", ghj)

@@ -62,11 +62,11 @@ def pages(rows_per_page, total, key="jobs"):
 def test_paged_single_and_multi(monkeypatch):
     def rows(page):
         return [{"id": 1}, {"id": 2}]
-    fake_get(monkeypatch, {"p?per_page=100&page=1": pages(rows, 2)})
+    fake_get(monkeypatch, {"p?per_page=30&page=1": pages(rows, 2)})
     assert cap.paged("p", "jobs") == [{"id": 1}, {"id": 2}]
     def two(page):
         return [{"id": page * 10}]
-    fake_get(monkeypatch, {f"p?x=1&per_page=100&page={n}": pages(two, 2) for n in (1, 2)})
+    fake_get(monkeypatch, {f"p?x=1&per_page=30&page={n}": pages(two, 2) for n in (1, 2)})
     assert [r["id"] for r in cap.paged("p?x=1", "jobs")] == [10, 20]
 
 
@@ -80,7 +80,7 @@ def test_paged_single_and_multi(monkeypatch):
     ({"total_count": 3, "jobs": []}, "incomplete"),
 ])
 def test_paged_rejects(monkeypatch, data, msg):
-    fake_get(monkeypatch, {"p?per_page=100&page=1": data})
+    fake_get(monkeypatch, {"p?per_page=30&page=1": data})
     with pytest.raises(cap.InvalidCapacity, match=msg):
         cap.paged("p", "jobs")
 
@@ -89,12 +89,12 @@ def test_paged_changed_total_and_overflow(monkeypatch):
     def get(path):
         page = int(path.rsplit("page=", 1)[1])
         return {"total_count": 3 if page == 1 else 4, "jobs": [{"id": page}]}
-    fake_get(monkeypatch, {f"p?per_page=100&page={n}": get for n in (1, 2)})
+    fake_get(monkeypatch, {f"p?per_page=30&page={n}": get for n in (1, 2)})
     with pytest.raises(cap.InvalidCapacity, match="total changed"):
         cap.paged("p", "jobs")
     def never(path):
         return {"total_count": 1000, "jobs": [{"id": int(path.rsplit("page=", 1)[1])}]}
-    fake_get(monkeypatch, {f"p?per_page=100&page={n}": never for n in range(1, 11)})
+    fake_get(monkeypatch, {f"p?per_page=30&page={n}": never for n in range(1, 35)})
     with pytest.raises(cap.InvalidCapacity, match="pagination exceeded"):
         cap.paged("p", "jobs")
 
