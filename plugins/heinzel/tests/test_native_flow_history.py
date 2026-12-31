@@ -192,7 +192,7 @@ def test_history_keeps_the_release_and_surviving_work_after_a_sibling_closes():
 
 
 def test_history_resumes_a_sibling_after_an_inferred_closure():
-    beads = [flow_kit.issue("aaa11", "A", 30, status="in_progress")]
+    beads = [flow_kit.issue("aaa11", "A", 30)]
     lines = [
         core(1, "review", 10, bead="aaa11"), core(1, "checks", 9),
         core(2, "review", 8, bead="aaa11"), core(2, "queue", 7),
@@ -201,12 +201,18 @@ def test_history_resumes_a_sibling_after_an_inferred_closure():
     answer = picture.Picture(facts.Facts(now=NOW, lines=lines, beads=beads, beads_at=NOW))
     by_station = answer.there([(ago(6), ago(4)), (ago(2), ago(1))])
     assert by_station["queue"] == [0, 0] and by_station["checks"] == [0, 1]
+    assert answer.spent("queue", ago(24), NOW) == []
+    assert next(s for s in answer.stations() if s.id == "queue").median_minutes is None
 
 
 def test_history_does_not_count_a_pull_request_between_close_and_reopen():
-    lines = [core(1, "checks", 9), core(1, "closed", 6), core(1, "checks", 3)]
+    lines = [
+        core(1, "checks", 9), core(1, "closed", 6),
+        core(1, "queue", 3), core(1, "checks", 2), core(1, "queue", 1),
+    ]
     answer = picture.Picture(facts.Facts(now=NOW, lines=lines))
     assert answer.there([(ago(8), ago(7)), (ago(5), ago(4)), (ago(2), ago(1))])["checks"] == [1, 0, 1]
+    assert answer.spent("checks", ago(24), NOW) == [60]
 
 
 def test_the_count_of_a_moment_and_the_average_up_to_it_are_the_same():

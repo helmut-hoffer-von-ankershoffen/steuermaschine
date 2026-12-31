@@ -127,7 +127,11 @@ class Picture:
 
     # -- time
     def _spans(self, change: Change) -> list[Span]:
-        return [(station, at, until, after) for (station, at), (after, until) in zip(change.trail, change.trail[1:], strict=False)]
+        return [
+            (station, at, until, after)
+            for (station, at), (after, until) in zip(change.trail, change.trail[1:], strict=False)
+            if until not in change.inferred_ends and not any(at <= closed < until for closed in change.closed_stops)
+        ]
 
     def spent(self, station: str, since: float, until: float) -> list[float]:
         """The known minutes at STATION of what left it between SINCE and UNTIL."""
