@@ -187,10 +187,26 @@ def test_failed_runs_and_helpers(capsys, monkeypatch):
 
 
 def test_failing_tests(monkeypatch):
-    monkeypatch.setattr(hzlib, "ghj", lambda *a, **k: {"attempt": 2})
-    reader = SimpleNamespace(read_attempt=lambda repo, rid, att: {"tests": ["a", "b", "a"], "att": att})
+    jobs = [{"name": "unit", "status": "completed", "conclusion": "failure"}]
+    info = {"attempt": 2, "status": "completed"}
+    loads = []
+
+    def job_inventory(*args):
+        assert args == ("o/r", 5, 2)
+        return {"total_count": 1, "jobs": jobs}
+
+    def read_attempt(*args):
+        loads.append(args)
+        return {"tests": ["a", "b", "a"]}
+
+    monkeypatch.setattr(hzlib, "ghj", lambda *a, **k: info)
+    monkeypatch.setattr(hzlib, "jobs_payload", job_inventory)
+    reader = SimpleNamespace(read_attempt=read_attempt)
     monkeypatch.setattr(hzlib, "load", lambda name: reader)
-    assert hzlib.failing_tests("r", 5) == ["a", "b"]
+    assert hzlib.failing_tests("o/r", 5) == ["a", "b"]
+    info["status"] = "in_progress"
+    assert hzlib.failing_tests("o/r", 5) == []
+    assert loads == [("o/r", 5, 2, jobs)]
 
 
 JOB_OK = {"name": "CI OK", "status": "completed", "conclusion": "success"}
@@ -406,13 +422,13 @@ def test_classify_attempt(monkeypatch):
     assert kind == "known" and "flaky=KNOWN(bd-1)" in why
     # single job unknown by name, known by tests
     attempt_jobs(monkeypatch, {(3, 1): [job("other", "failure")]})
-    monkeypatch.setattr(hzlib, "load", lambda n: SimpleNamespace(read_attempt=lambda *a: {"tests": ["t1", "t1"]}))
+    monkeypatch.setattr(hzlib, "load", lambda n: SimpleNamespace(read_attempt_by_job=lambda *a: {"other": ["t1", "t1"]}))
     kind, why = hzlib.classify_attempt(3, 1)
     assert kind == "known" and "via 1 failing test" in why
     # unreadable log
     def boom(*a):
         raise RuntimeError("x")
-    monkeypatch.setattr(hzlib, "load", lambda n: SimpleNamespace(read_attempt=boom))
+    monkeypatch.setattr(hzlib, "load", lambda n: SimpleNamespace(read_attempt_by_job=boom))
     assert hzlib.classify_attempt(3, 1)[0] == "unknown"
     # two unknown jobs
     attempt_jobs(monkeypatch, {(4, 1): [job("a", "failure"), job("b", "timed_out")]})
@@ -440,11 +456,13 @@ def test_classify_attempt_attributes_tests_to_each_of_several_jobs(monkeypatch):
     assert hzlib.classify_attempt(7, 1)[0] == "unknown"
 
 
-def test_tests_by_job_groups_failed_tests_by_the_job_prefix():
+def test_step_tests_groups_failed_tests_by_the_job_and_step_prefix():
     from steuermaschine_heinzel.native.queue_lib import flakes_read
     log = ("Job A\tstep\t2026-11-28T10:22:31.35Z FAILED tests/x_test.py::test_a - AssertionError\n"
-           "Job B\tstep\t2026-11-28T10:34:00.38Z FAILED tests/e2e/docs_test.py::test_readme - Failed\nno tab line\n")
-    assert flakes_read.tests_by_job(log) == {"Job A": ["tests/x_test.py::test_a"], "Job B": ["tests/e2e/docs_test.py::test_readme"]}
+           "Job B\tstep\t2026-11-28T10:34:00.38Z FAILED tests/e2e/docs_test.py::test_readme - Failed\n")
+    assert flakes_read._step_tests(log) == {"Job A": {"step": ["tests/x_test.py::test_a"]},
+                                           "Job B": {"step": ["tests/e2e/docs_test.py::test_readme"]}}
+    assert not flakes_read._step_tests(log + "no tab line\n")
 
 
 def test_known_registry_reads_env(monkeypatch, tmp_path):
@@ -524,17 +542,18 @@ def test_flaky_beads_unreadable_is_empty(monkeypatch):
 
 
 def test_classify_attempt_uses_flaky_node_ids_for_tests_only(monkeypatch):
-    attempt_jobs(monkeypatch, {(5, 1): [job("macos-latest", "failure")]})
+    name = "macos-latest"
+    attempt_jobs(monkeypatch, {(5, 1): [job(name, "failure")]})
     monkeypatch.setattr(hzlib, "_known_registry", lambda: [])
     monkeypatch.setattr(hzlib, "flaky_node_ids", lambda: {NODE: "bbhe4"})
-    monkeypatch.setattr(hzlib, "load", lambda n: SimpleNamespace(read_attempt=lambda *a: {"tests": [NODE]}))
+    tests = [NODE]
+    monkeypatch.setattr(hzlib, "load", lambda n: SimpleNamespace(read_attempt_by_job=lambda *a: {name: tests}))
     kind, why = hzlib.classify_attempt(5, 1)
     assert kind == "known" and "bbhe4" in why
-    monkeypatch.setattr(hzlib, "load", lambda n: SimpleNamespace(read_attempt=lambda *a: {"tests": [NODE, "tests/y_test.py::test_new"]}))
+    tests.append("tests/y_test.py::test_new")
     assert hzlib.classify_attempt(5, 1)[0] == "unknown"  # one unknown test keeps the refusal
-    attempt_jobs(monkeypatch, {(6, 1): [job("macos-latest", "failure")]})
-    monkeypatch.setattr(hzlib, "load", lambda n: SimpleNamespace(read_attempt=lambda *a: {"tests": []}))
-    assert hzlib.classify_attempt(6, 1)[0] == "unknown"  # a job name alone is never KNOWN via a bead
+    tests.clear()
+    assert hzlib.classify_attempt(5, 1)[0] == "unknown"  # a job name alone is never KNOWN via a bead
 
 
 def gate(monkeypatch, rows, classify=None):

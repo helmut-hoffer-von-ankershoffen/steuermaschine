@@ -37,8 +37,8 @@ class Flakes:
     def __init__(self, tests):
         self.tests = tests
 
-    def read_attempt(self, repo, rid, attempt):
-        return {"tests": self.tests.get((rid, attempt), [])}
+    def read_attempt_by_job(self, repo, rid, attempt, jobs):
+        return self.tests.get((rid, attempt), {})
 
 
 @pytest.fixture
@@ -89,7 +89,7 @@ def test_red_by_known_job_name_is_ok(world):
 def test_single_job_red_by_known_tests_is_ok(world):
     world["rows"] = [run(1)]
     world["jobs"][(1, 1)] = jobs(failed=(WEB1,))
-    world["tests"][(1, 1)] = [WZD_TEST]
+    world["tests"][(1, 1)] = {WEB1: [WZD_TEST]}
     gate = world["gate"]()
     assert gate["verdict"] == "ok" and "KNOWN(wzd) via 1 failing test" in gate["why"]
 
@@ -98,7 +98,7 @@ def test_single_job_red_by_known_tests_is_ok(world):
 def test_single_job_with_an_unknown_or_no_failing_test_refuses(world, tests):
     world["rows"] = [run(1)]
     world["jobs"][(1, 1)] = jobs(failed=(WEB1,))
-    world["tests"][(1, 1)] = tests
+    world["tests"][(1, 1)] = {WEB1: tests}
     gate = world["gate"]()
     assert gate["verdict"] == "refuse" and f"UNKNOWN failing job(s) {WEB1}" in gate["why"] and "regression candidate" in gate["why"]
 
@@ -106,7 +106,7 @@ def test_single_job_with_an_unknown_or_no_failing_test_refuses(world, tests):
 def test_two_jobs_not_known_by_name_refuse_even_with_known_tests(world):
     world["rows"] = [run(1)]
     world["jobs"][(1, 1)] = jobs(failed=(WEB1, "Lint"))
-    world["tests"][(1, 1)] = [WZD_TEST]
+    world["tests"][(1, 1)] = {WEB1: [WZD_TEST]}
     assert world["gate"]()["verdict"] == "refuse"
 
 

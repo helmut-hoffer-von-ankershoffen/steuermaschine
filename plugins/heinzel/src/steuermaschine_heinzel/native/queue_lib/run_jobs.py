@@ -12,6 +12,7 @@ from typing import Any
 
 PAGE = 30
 MOST = 1000
+COMPLETED = ("success", "failure", "neutral", "cancelled", "skipped", "timed_out", "action_required", "startup_failure", "stale")
 
 
 def read(get: Callable[[str], Any], run: str) -> dict[str, Any] | None:
@@ -39,3 +40,22 @@ def _one_list(jobs: list[Any]) -> bool:
     no job is left to the caller, as in an answer of one page."""
     rows = [job for job in jobs if isinstance(job, dict)]
     return len({row.get("id") for row in rows}) == len(rows) and len({row.get("run_attempt") for row in rows}) <= 1
+
+
+def valid_attempt(jobs: list[Any], run_id: int, attempt: int) -> bool:
+    """Complete rows from an exact-attempt endpoint. Old responses can omit IDs, but cannot contradict the endpoint."""
+    ids = set()
+    for job in jobs:
+        if (not isinstance(job, dict) or not isinstance(job.get("name"), str) or not job["name"]
+                or job.get("status") != "completed" or job.get("conclusion") not in COMPLETED):
+            return False
+        for field, expected in (("run_id", run_id), ("run_attempt", attempt)):
+            value = job.get(field)
+            if value is not None and (type(value) is not int or value != expected):
+                return False
+        jid = job.get("id")
+        if jid is not None:
+            if type(jid) is not int or jid < 1 or jid in ids:
+                return False
+            ids.add(jid)
+    return bool(jobs)

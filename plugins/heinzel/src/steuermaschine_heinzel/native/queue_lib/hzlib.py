@@ -443,9 +443,14 @@ def split_key(tokens: list[str] | str) -> tuple[str, str, str]:
 
 
 def failing_tests(repo: str, run_id: int) -> list[str]:
-    """Failing test names of a finished run's latest attempt, taken from its log (cached by hz-flakes)."""
-    info = ghj("run", "view", str(run_id), "-R", repo, "--json", "attempt", default={}) or {}
-    data = load("flakes_read").read_attempt(repo, run_id, info.get("attempt", 1))
+    """Failing test names of a finished run's latest attempt, taken from its log."""
+    info = ghj("run", "view", str(run_id), "-R", repo, "--json", "attempt,status", default={}) or {}
+    attempt = info.get("attempt")
+    if info.get("status") != "completed" or type(attempt) is not int or attempt < 1:
+        return []
+    if not (jobs := _attempt_jobs(run_id, attempt, repo=repo)):
+        return []
+    data = load("flakes_read").read_attempt(repo, run_id, attempt, jobs)
     return list(dict.fromkeys(data.get("tests", [])))
 
 
@@ -653,13 +658,12 @@ HARD_JOB = ("failure", "timed_out", "startup_failure")
 TRAIN_GATE_RUNS = 20
 
 
-def _attempt_jobs(run_id: int, attempt: int) -> list[dict] | None:
-    payload = jobs_payload(CORE, run_id, attempt)
+def _attempt_jobs(run_id: int, attempt: int, *, repo: str | None = None) -> list[dict] | None:
+    payload = jobs_payload(CORE if repo is None else repo, run_id, attempt)
     if not isinstance(payload, dict) or type(payload.get("total_count")) is not int:
         return None
     jobs = payload.get("jobs")
-    if (not isinstance(jobs, list) or not jobs or payload["total_count"] != len(jobs)
-            or any(not isinstance(j, dict) or not isinstance(j.get("name"), str) or j.get("status") != "completed" for j in jobs)):
+    if not isinstance(jobs, list) or payload["total_count"] != len(jobs) or not run_jobs.valid_attempt(jobs, run_id, attempt):
         return None
     return jobs
 
@@ -726,9 +730,8 @@ def classify_attempt(run_id: int, attempt: int) -> tuple[str, str]:
     """('none', why) no job hard-failed (cancelled or never started only: not evidence), ('known', tags) every hard-failed
     job is KNOWN in date, ('unknown', why) otherwise (a regression candidate, or evidence that cannot be read).
 
-    A job is KNOWN by its name (research/known-failures.toml `match`, in date), or, when it is the ONLY hard-failed job,
-    by its failing tests: the attempt's log names at least one failing test and every one of them is KNOWN. Two or more
-    jobs not matched by name are UNKNOWN, since the log's tests cannot be attributed to one job (fail closed)."""
+    A job is KNOWN by its name (research/known-failures.toml `match`, in date), or when every failed step of that job
+    names at least one failing test and every one of those tests is KNOWN."""
     from . import known_failures as hz_digest
     jobs = _attempt_jobs(run_id, attempt)
     if jobs is None:
@@ -740,35 +743,25 @@ def classify_attempt(run_id: int, attempt: int) -> tuple[str, str]:
     by_name = {name: hz_digest.known_bead([name], known) for name in hard}
     if all(by_name.values()):
         return "known", ", ".join(f"{n}=KNOWN({b})" for n, b in by_name.items())
-    if len(hard) == 1:
-        try:
-            tests = list(dict.fromkeys(load("flakes_read").read_attempt(CORE, run_id, attempt).get("tests", [])))
-        except Exception:  # noqa: BLE001 - unreadable log is UNKNOWN, never KNOWN
-            tests = []
-        nodes = flaky_node_ids() if tests else {}
+    try:
+        per_job = load("flakes_read").read_attempt_by_job(CORE, run_id, attempt, jobs)
+    except Exception:  # noqa: BLE001 - unreadable log is UNKNOWN, never KNOWN
+        per_job = {}
+    nodes = flaky_node_ids() if any(per_job.get(name) for name in hard if not by_name[name]) else {}
+    found: dict[str, list[str]] = {}
+    for name in hard:
+        if by_name[name]:
+            found[name] = [by_name[name]]
+            continue
+        tests = list(dict.fromkeys(per_job.get(name, [])))
         beads = [hz_digest.known_bead([t], known) or flaky_bead(t, nodes) for t in tests]
-        if tests and all(beads):
-            return "known", f"{hard[0]}=KNOWN({', '.join(dict.fromkeys(beads))}) via {len(tests)} failing test(s)"
+        if not tests or not all(beads):
+            break
+        if len(hard) == 1:
+            return "known", f"{name}=KNOWN({', '.join(dict.fromkeys(beads))}) via {len(tests)} failing test(s)"
+        found[name] = list(dict.fromkeys(beads))
     else:
-        # Several jobs: attribute each failing test to its own job by the job-name prefix of every log line. Every
-        # job not known by name must name at least one failing test of its own, and each of them must be KNOWN.
-        try:
-            per_job = load("flakes_read").read_attempt_by_job(CORE, run_id, attempt)
-        except Exception:  # noqa: BLE001 - unreadable log is UNKNOWN, never KNOWN
-            per_job = None
-        nodes = flaky_node_ids() if per_job else {}
-        found: dict[str, list[str]] = {}
-        for name in hard:
-            if by_name[name]:
-                found[name] = [by_name[name]]
-                continue
-            tests = list(dict.fromkeys((per_job or {}).get(name, [])))
-            beads = [hz_digest.known_bead([t], known) or flaky_bead(t, nodes) for t in tests]
-            if not tests or not all(beads):
-                break
-            found[name] = list(dict.fromkeys(beads))
-        else:
-            return "known", ", ".join(f"{n}=KNOWN({', '.join(b)})" for n, b in found.items()) + " via per-job failing tests"
+        return "known", ", ".join(f"{n}=KNOWN({', '.join(b)})" for n, b in found.items()) + " via per-job failing tests"
     unknown = [n for n, b in by_name.items() if not b]
     return "unknown", f"run {run_id} attempt {attempt}: UNKNOWN failing job(s) {', '.join(unknown)}"
 
