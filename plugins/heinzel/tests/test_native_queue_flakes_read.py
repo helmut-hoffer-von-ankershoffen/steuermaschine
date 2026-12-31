@@ -45,6 +45,14 @@ def response(text, status="200 OK"):
     return f"HTTP/2.0 {status}\nContent-Type: text/plain\r\n\r\n{text}"
 
 
+def runner_environment(json_tail):
+    return (line("##[group]Run verdict") + line("  shell: bash") + line("env:") + line("  RESULTS: {") + json_tail
+            + line("  DESCRIPTION: FAILED tests/untrusted.py::variable") + line("##[endgroup]"))
+
+
+ENVIRONMENT = runner_environment('  "nested": {\n    "text": "FAILED tests/untrusted.py::json"\n  }\n}\n')
+
+
 def test_read_attempt_targets_exact_failed_steps_and_caches_only_test_names(monkeypatch, tmp_path, capsys):
     monkeypatch.setattr(fr, "CACHE", tmp_path)
     jobs = [job(47, "unit", [step(1, "setup", "success"), step(4, "test")]),
@@ -54,7 +62,7 @@ def test_read_attempt_targets_exact_failed_steps_and_caches_only_test_names(monk
     def look(path, *args, seconds):
         calls.append((path, args, seconds))
         raw = (line("FAIL src/a.test.ts > renders") + line("\x1b[31mFAILED tests/a.py::test_a - synthetic private text\x1b[0m")
-               if "jobs/47/" in path else line("aggregate failed"))
+               if "jobs/47/" in path else ENVIRONMENT + line("aggregate failed"))
         return 0, response("\ufeff" + raw)
 
     monkeypatch.setattr(fr.hzlib, "look", look)
@@ -72,6 +80,8 @@ def test_read_attempt_targets_exact_failed_steps_and_caches_only_test_names(monk
 @pytest.mark.parametrize("reply", [
     (1, ""), (0, ""), (0, response('{"message": "Not Found"}\n')), (0, response(line("cut short")[:-1])),
     (0, response(line("complete line in partial body"), "206 Partial Content")),
+    (0, response(line("unstructured text") + "FAILED tests/b.py::fake\n")),
+    (0, response(runner_environment("  this is not JSON\n}\n") + line("aggregate failed"))),
 ])
 def test_targeted_failure_discards_all_results_and_uses_the_attempt_archive(monkeypatch, tmp_path, reply):
     monkeypatch.setattr(fr, "CACHE", tmp_path)
@@ -82,7 +92,8 @@ def test_targeted_failure_discards_all_results_and_uses_the_attempt_archive(monk
 
     def archive(*args):
         calls.append(args)
-        return "unit\ttest\t" + line("FAILED tests/a.py::archive") + "gate\tUNKNOWN STEP\t" + line("aggregate failed")
+        aggregate = "".join(f"gate\tUNKNOWN STEP\t{row}\n" for row in (ENVIRONMENT + line("aggregate failed")).splitlines())
+        return "unit\ttest\t" + line("FAILED tests/a.py::archive") + aggregate
 
     monkeypatch.setattr(fr, "gh", archive)
     assert fr.read_attempt_by_job("o/r", 7, 2, jobs) == {"unit": ["tests/a.py::archive"], "gate": []}

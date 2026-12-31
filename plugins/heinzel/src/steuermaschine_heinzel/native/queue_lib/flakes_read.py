@@ -18,6 +18,7 @@ STEP_TIMEOUT = 8
 GH_API_VERSION = "X-GitHub-Api-Version: 2026-03-10"
 TEST = re.compile(r"FAILED (\S+::\S+)|^\s*FAIL\s+(\S+ > .+)$|^\s*\d+\) (\[[^\]]+\] › .+?)(?: \(\d|$)|✘\s+\d+ (\[[^\]]+\] › .+?)(?: \(\d|$)")
 STAMP = re.compile(r"^\d{4}-\d\d-\d\dT[\d:.]+Z\s?")
+ENV_OBJECT = re.compile(r"  [A-Za-z_][A-Za-z0-9_]*: \{")
 # Match gh run view's caret notation before handing text to the same test-name parser.
 CONTROLS = {code: f"^{chr(64 + code % 128)}" for code in (*range(32), *range(128, 160)) if code not in (9, 10, 11, 13)}
 type StepInventory = list[tuple[int, str]] | None
@@ -64,6 +65,45 @@ def _failed_steps(job: dict) -> StepInventory:
     return sorted(found) or None
 
 
+def _environment_object(rows: list[str]) -> bool:
+    try:
+        return isinstance(json.loads("\n".join(rows)), dict)
+    except (ValueError, RecursionError):
+        return False
+
+
+def _log_rows(rows: list[str]) -> list[str]:
+    """Timestamped evidence, excluding runner env data. Untimestamped rows are only valid inside a formatted JSON env value."""
+    verified = []
+    pending = []
+    in_group = in_env = False
+    for row in rows:
+        clean = row.removeprefix("\ufeff")
+        stamp = STAMP.match(clean)
+        if not stamp:
+            if pending:
+                pending.append(row)
+            elif row.strip():
+                return []
+            continue
+        if pending and not _environment_object(pending):
+            return []
+        pending = []
+        body = clean[stamp.end():]
+        if body.startswith("##[group]Run "):
+            in_group = True
+        elif body == "##[endgroup]":
+            in_group = in_env = False
+        elif body == "env:" and in_group:
+            in_env = True
+        if in_env:
+            if ENV_OBJECT.fullmatch(body):
+                pending = ["{"]
+        else:
+            verified.append(row)
+    return [] if in_env else verified
+
+
 def _specific_logs(repo: str, failed: list[dict], inventory: list[StepInventory]) -> str:
     requests = [(job["id"], job["name"], number, step) for job, steps in zip(failed, inventory, strict=True) for number, step in steps or []]
     if len(requests) > STEP_LIMIT:
@@ -79,23 +119,27 @@ def _specific_logs(repo: str, failed: list[dict], inventory: list[StepInventory]
         headers, _, raw = response.replace("\r\n", "\n").partition("\n\n")
         if code != 0 or not re.match(r"^HTTP/[\d.]+ 200(?: |\n|$)", headers):
             return ""
-        rows = [row for row in raw.translate(CONTROLS).splitlines() if row.strip()]
-        if not rows or not raw.endswith("\n") or not all(STAMP.match(row.removeprefix("\ufeff")) for row in rows):
+        rows = _log_rows(raw.translate(CONTROLS).splitlines())
+        if not rows or not raw.endswith("\n"):
             return ""
         logs.extend(f"{job}\t{step}\t{row}" for row in rows)
     return "\n".join(logs)
 
 
 def _step_tests(log: str) -> dict[str, dict[str, list[str]]]:
-    seen: dict[str, dict[str, list[str]]] = {}
+    sections: dict[str, dict[str, list[str]]] = {}
     for raw in log.splitlines():
         parts = raw.split("\t", 2)
         if len(parts) != 3:
             return {}
-        if parts[2].strip():
-            if not STAMP.match(parts[2].removeprefix("\ufeff")):
+        sections.setdefault(parts[0], {}).setdefault(parts[1], []).append(parts[2])
+    seen: dict[str, dict[str, list[str]]] = {}
+    for job, sections_by_step in sections.items():
+        seen[job] = {}
+        for step, raw_rows in sections_by_step.items():
+            if not (rows := _log_rows(raw_rows)):
                 return {}
-            seen.setdefault(parts[0], {}).setdefault(parts[1], []).extend(test_names(raw))
+            seen[job][step] = test_names("\n".join(rows))
     return seen
 
 
@@ -139,7 +183,8 @@ def _attempt_tests(repo: str, run_id: int, attempt: int, jobs: list[dict]) -> di
     by_job = {job["name"]: _job_tests(steps, by_step[job["name"]]) for job, steps in zip(failed, inventory, strict=True)}
     if any(tests is None for tests in by_job.values()):
         return None
-    data = {"tests": test_names(log), "by_job": by_job}
+    tests = [test for steps in by_step.values() for names in steps.values() for test in names]
+    data = {"tests": tests, "by_job": by_job}
     if exact:
         cache.save("attempt-failures", key, data)
     return data
