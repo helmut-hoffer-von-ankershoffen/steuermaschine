@@ -742,7 +742,7 @@ def classify_attempt(run_id: int, attempt: int) -> tuple[str, str]:
         return "known", ", ".join(f"{n}=KNOWN({b})" for n, b in by_name.items())
     if len(hard) == 1:
         try:
-            tests = list(dict.fromkeys(load("flakes_read").read_attempt(CORE, run_id, attempt).get("tests", [])))
+            tests = list(dict.fromkeys(load("flakes_read").read_attempt(CORE, run_id, attempt, jobs).get("tests", [])))
         except Exception:  # noqa: BLE001 - unreadable log is UNKNOWN, never KNOWN
             tests = []
         nodes = flaky_node_ids() if tests else {}
@@ -753,7 +753,7 @@ def classify_attempt(run_id: int, attempt: int) -> tuple[str, str]:
         # Several jobs: attribute each failing test to its own job by the job-name prefix of every log line. Every
         # job not known by name must name at least one failing test of its own, and each of them must be KNOWN.
         try:
-            per_job = load("flakes_read").read_attempt_by_job(CORE, run_id, attempt)
+            per_job = load("flakes_read").read_attempt_by_job(CORE, run_id, attempt, jobs)
         except Exception:  # noqa: BLE001 - unreadable log is UNKNOWN, never KNOWN
             per_job = None
         nodes = flaky_node_ids() if per_job else {}

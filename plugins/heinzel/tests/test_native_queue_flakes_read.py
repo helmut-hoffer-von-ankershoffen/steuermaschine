@@ -1,8 +1,9 @@
-"""Failing jobs and tests of one run attempt, read from its log once and cached (queue_lib/flakes_read.py)."""
+"""Failing tests of one run attempt from targeted logs or the attempt's archive."""
 # ruff: noqa: RUF001  (Playwright prints U+203A between the parts of a test name)
 
-import json
 from types import SimpleNamespace
+
+import pytest
 
 from steuermaschine_heinzel.native.queue_lib import flakes_read as fr
 
@@ -27,25 +28,109 @@ def test_gh_returns_stdout_or_nothing(monkeypatch):
     assert fr.gh("api", "x") == ""
 
 
-def test_read_attempt_fetches_the_log_only_for_failed_jobs_and_caches(monkeypatch, tmp_path):
+def step(number, name, conclusion="failure"):
+    return {"number": number, "name": name, "status": "completed", "conclusion": conclusion}
+
+
+def job(job_id, name, steps, conclusion="failure"):
+    return {"run_id": 7, "run_attempt": 2, "id": job_id, "name": name, "status": "completed",
+            "conclusion": conclusion, "steps": steps}
+
+
+def line(text):
+    return f"2026-11-13T10:00:00.123Z {text}\n"
+
+
+def response(text, status="200 OK"):
+    return f"HTTP/2.0 {status}\nContent-Type: text/plain\r\n\r\n{text}"
+
+
+def test_read_attempt_targets_exact_failed_steps_and_caches_only_test_names(monkeypatch, tmp_path, capsys):
     monkeypatch.setattr(fr, "CACHE", tmp_path)
+    jobs = [job(47, "unit", [step(1, "setup", "success"), step(4, "test")]),
+            job(48, "lint", [step(2, "lint", "success")], "success"), job(49, "gate", [step(3, "verdict")])]
     calls = []
 
-    def gh(*args):
-        calls.append(args)
-        if "--json" in args:
-            return json.dumps({"jobs": [{"name": "unit", "conclusion": "failure"}, {"name": "lint", "conclusion": "success"}]})
-        return LOG
+    def look(path, *args, seconds):
+        calls.append((path, args, seconds))
+        text = "\x1b[31mFAILED tests/a.py::test_a - synthetic private text\x1b[0m" if "jobs/47/" in path else "aggregate failed"
+        return 0, response("\ufeff" + line(text))
 
-    monkeypatch.setattr(fr, "gh", gh)
-    first = fr.read_attempt("o/r", 7, 1)
-    assert first["jobs"] == ["unit"] and len(first["tests"]) == 4 and len(calls) == 2
-    assert fr.read_attempt("o/r", 7, 1) == first and len(calls) == 2  # cached
-    assert (tmp_path / "o_r-7-1.log").read_text() == LOG
+    monkeypatch.setattr(fr.hzlib, "look", look)
+    monkeypatch.setattr(fr, "gh", lambda *args: pytest.fail("must not request the run archive"))
+    assert fr.read_attempt("o/r", 7, 2, jobs) == {"jobs": ["unit", "gate"], "tests": ["tests/a.py::test_a"]}
+    assert fr.read_attempt_by_job("o/r", 7, 2, jobs) == {"unit": ["tests/a.py::test_a"], "gate": []}
+    flags = ("--allow-escape-sequences", "--include", "-H", "X-GitHub-Api-Version: 2026-03-10")
+    assert calls == [("repos/o/r/actions/jobs/47/steps/4/logs", flags, 8), ("repos/o/r/actions/jobs/49/steps/3/logs", flags, 8)]
+    (cache,) = list(tmp_path.rglob("*.json"))
+    assert "synthetic private text" not in cache.read_text() and not list(tmp_path.rglob("*.log"))
+    assert capsys.readouterr() == ("", "")
 
 
-def test_read_attempt_does_not_cache_a_failed_gh(monkeypatch, tmp_path):
+@pytest.mark.parametrize("reply", [
+    (1, ""), (0, ""), (0, response('{"message": "Not Found"}\n')), (0, response(line("cut short")[:-1])),
+    (0, response(line("complete line in partial body"), "206 Partial Content")),
+])
+def test_targeted_failure_discards_all_results_and_uses_the_attempt_archive(monkeypatch, tmp_path, reply):
     monkeypatch.setattr(fr, "CACHE", tmp_path)
-    monkeypatch.setattr(fr, "gh", lambda *args: "")
-    assert fr.read_attempt("o/r", 8, 2) == {"jobs": [], "tests": []}
+    jobs = [job(47, "unit", [step(4, "test")]), job(49, "gate", [step(3, "verdict")])]
+    monkeypatch.setattr(fr.hzlib, "look", lambda path, *args, **kw: (
+        (0, response(line("FAILED tests/a.py::discard"))) if "jobs/47/" in path else reply))
+    calls = []
+
+    def archive(*args):
+        calls.append(args)
+        return "unit\ttest\t" + line("FAILED tests/a.py::archive") + "gate\tUNKNOWN STEP\t" + line("aggregate failed")
+
+    monkeypatch.setattr(fr, "gh", archive)
+    assert fr.read_attempt_by_job("o/r", 7, 2, jobs) == {"unit": ["tests/a.py::archive"], "gate": []}
+    assert fr.read_attempt("o/r", 7, 2, jobs)["tests"] == ["tests/a.py::archive"]
+    assert calls == [("run", "view", "7", "-R", "o/r", "--attempt", "2", "--log-failed")]
+
+
+@pytest.mark.parametrize("jobs", [
+    [job(47, "unit", [step(4, "test")]) | {"run_attempt": 1}],
+    [job(47, "unit", [step(4, "test")]) | {"run_id": 8}],
+    [job(47, "unit", [step(4, "test"), step(4, "other")])],
+    [job(47, "unit", [step(4, "test"), step(5, "other"), step(6, "third")])],
+])
+def test_unproven_or_expensive_step_reads_fall_back_without_probing(monkeypatch, tmp_path, jobs):
+    monkeypatch.setattr(fr, "CACHE", tmp_path)
+    monkeypatch.setattr(fr.hzlib, "look", lambda *args, **kw: pytest.fail("uncertain or over-budget targeting"))
+    monkeypatch.setattr(fr, "gh", lambda *args: "unit\tUNKNOWN STEP\t" + line("FAILED tests/a.py::archive"))
+    assert fr.read_attempt("o/r", 7, 2, jobs)["tests"] == ["tests/a.py::archive"]
+
+
+@pytest.mark.parametrize("log", ["", "unit\ttest\t" + line("FAILED tests/a.py::partial")])
+def test_failed_or_partial_archive_is_not_cached(monkeypatch, tmp_path, log):
+    monkeypatch.setattr(fr, "CACHE", tmp_path)
+    jobs = [job(47, "unit", [step(4, "test"), step(7, "post")])]
+    monkeypatch.setattr(fr.hzlib, "look", lambda *args, **kw: (1, ""))
+    monkeypatch.setattr(fr, "gh", lambda *args: log)
+    with pytest.raises(RuntimeError, match="failed-job log unavailable"):
+        fr.read_attempt_by_job("o/r", 7, 2, jobs)
+    assert fr.read_attempt("o/r", 7, 2, jobs) == {"jobs": ["unit"], "tests": []}
+    assert not list(tmp_path.iterdir())
+
+
+def test_classifier_requires_all_unknown_jobs_to_have_only_known_tests(monkeypatch, tmp_path):
+    monkeypatch.setattr(fr, "CACHE", tmp_path)
+    jobs = [job(47, "unit", [step(4, "test")]), job(49, "web", [step(3, "test")])]
+    monkeypatch.setattr(fr.hzlib, "load", lambda name: fr)
+    monkeypatch.setattr(fr.hzlib, "_attempt_jobs", lambda *args: jobs)
+    monkeypatch.setattr(fr.hzlib, "_aggregate", lambda: "gate")
+    monkeypatch.setattr(fr.hzlib, "_known_registry", lambda: [])
+    monkeypatch.setattr(fr.hzlib, "flaky_node_ids", lambda: {"tests/a.py::known": "omr0c"})
+    monkeypatch.setattr(fr.hzlib, "look", lambda path, *args, **kw: (0, response(line(
+        "FAILED tests/a.py::known" if "/47/" in path else "FAILED tests/b.py::new"))))
+    monkeypatch.setattr(fr, "gh", lambda *args: pytest.fail("direct reads were complete"))
+    assert fr.hzlib.classify_attempt(7, 2)[0] == "unknown"
+    assert fr.read_attempt_by_job("o/r", 7, 2, jobs) == {"unit": ["tests/a.py::known"], "web": ["tests/b.py::new"]}
+
+
+def test_no_failed_job_means_no_log_read(monkeypatch, tmp_path):
+    monkeypatch.setattr(fr, "CACHE", tmp_path)
+    monkeypatch.setattr(fr, "gh", lambda *args: pytest.fail("no failures"))
+    monkeypatch.setattr(fr.hzlib, "look", lambda *args, **kw: pytest.fail("no failures"))
+    assert fr.read_attempt("o/r", 7, 2, [job(48, "lint", [], "success")]) == {"jobs": [], "tests": []}
     assert not list(tmp_path.iterdir())
