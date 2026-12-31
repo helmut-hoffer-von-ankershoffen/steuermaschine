@@ -132,6 +132,7 @@ class Collection:
         self.folders: dict[str, Change] = {}  # the worktree an issue names
         self.worked: dict[str, float] = {}  # a branch: when an agent was first seen on it
         self.merged: set[tuple[str, int]] = set()
+        self.closed_prs: set[tuple[str, int]] = set()
         beads = list(beads)
         for row in beads:
             self.issue(row)
@@ -201,7 +202,11 @@ class Collection:
             self._branch(change, row)
 
     def _pull(self, change: Change, row: Line, at: float, step: str, repo: str) -> None:
+        pr = (repo, int(row["pr"]))
         if step == "closed":  # without a merge: its issue, if it has one, is where it was before
+            self.closed_prs.add(pr)
+            if change.pr is not None and (change.repo, change.pr) != pr:
+                return
             if change.bead and not any(name == "main" for _, name in change.events):
                 change.events.append((at, "building" if change.active else "asked"))
             change.ended = at
@@ -210,7 +215,8 @@ class Collection:
             return
         if step not in ORDER:
             return
-        pr, sha = (repo, int(row["pr"])), str(row.get("sha") or "")
+        self.closed_prs.discard(pr)
+        sha = str(row.get("sha") or "")
         again = step == "review" and sha != "" and sha == change.sha and any(name in ("checks", "queue") for _, name in change.events)  # shipped twice: no move
         if not again and (step != "main" or pr not in self.merged):  # a pull request merges once: git and the queue both say so, the first one counts
             change.events.append((at, step))

@@ -70,16 +70,8 @@ class Picture:
     def __init__(self, facts: Facts) -> None:
         self.f = facts
         self.versions = changes.versions(facts.lines)
-        found = changes.Collection(facts.beads, facts.lines)
-        for row in facts.lines:
-            found.take(row)
         self.rows = {(str(r.get("repo")), int(r["pr"])): r for r in facts.queue if str(r.get("pr") or "").isdigit()}
-        for (repo, pr), row in self.rows.items():  # a queued pull request the record has not seen yet
-            if station_of(row)[0] != "main" and (repo, pr) not in found.by_pr and (at := row.get("added")):
-                found.take({"at": float(at), "step": "checks", "repo": repo, "pr": pr})
-        for version in self.versions:
-            found.ship(version)
-        self.collection = found
+        self.collection = found = self._collect(facts.lines)
         ways = [c for c in found.all() if self._goes_on(c)]
         self.changes = [c for c in ways if given_up(c) is None]
         self.past = [c for c in ways if given_up(c) is not None]  # they waited too, until then
@@ -88,6 +80,8 @@ class Picture:
             if facts.now - float(row["seen"]) <= IDLE and self._worked_on(row) is None and (own := found.at_work(row)) is not None and self._goes_on(own):
                 self.changes.append(own)
                 self.by_key[own.key] = own
+        self.current = self._current()
+        self.by_key = {c.key: c for c in self.current}
         self.releasing = {v.repo for v in self.versions if "promoted" in v.steps or v.candidate}
         self.spans = [span for c in self.changes for span in self._spans(c)]
         self.usual = {name: middle(self.spent(name, facts.since, facts.now)) for name in ORDER}
@@ -97,6 +91,33 @@ class Picture:
         available = self._available()
         self.ready = [(c, at) for c in self.changes if (at := available.get(c.key)) is not None]
         self.bugs = [c for c in found.by_bead.values() if c.kind == "bug" and c.asked is not None]
+
+    def _collect(self, lines: list[dict[str, Any]], omit: frozenset[tuple[str, int]] = frozenset()) -> changes.Collection:
+        found = changes.Collection(self.f.beads, lines)
+        if omit:
+            found.links.update(self.collection.links)
+        for row in lines:
+            found.take(row)
+        for (repo, pr), row in self.rows.items():  # a queued pull request the record has not seen yet
+            if (repo, pr) not in omit and station_of(row)[0] != "main" and (repo, pr) not in found.by_pr and (at := row.get("added")):
+                found.take({"at": float(at), "step": "checks", "repo": repo, "pr": pr})
+        for version in self.versions:
+            found.ship(version)
+        return found
+
+    def _current(self) -> list[Change]:
+        """Show what a bead still has in flight or delivered, while keeping the original trail for measurements."""
+        found = self.collection
+        delivered = found.merged | {pr for version in self.versions for pr in version.holds or []}
+        closed = found.closed_prs - delivered
+        omit = frozenset(pr for pr in closed if found.by_pr[pr].bead and found.by_pr[pr].prs - closed)
+        if not omit:
+            return self.changes
+        affected = {found.by_pr[pr].key for pr in omit}
+        lines = [row for row in self.f.lines if not row.get("pr") or (str(row.get("repo") or ""), int(row["pr"])) not in omit]
+        replayed = self._collect(lines, omit)
+        current = [c for c in replayed.by_bead.values() if c.key in affected and self._goes_on(c) and given_up(c) is None]
+        return [*(c for c in self.changes if c.key not in affected), *current]
 
     def _goes_on(self, change: Change) -> bool:
         """Its way, when there is one. Not one that is put off (since when is not known), the number of a version, or a combined pull request."""
@@ -117,6 +138,8 @@ class Picture:
         A stay that ended nobody knows when is left out."""
         gone = given_up(change)
         last = change.since + self.f.hours * 3600 if self.ended_here(change) else float("inf")
+        if change.ended is not None and change.station in ("review", "checks", "queue"):
+            last = min(last, change.ended)
         for index, (station, at) in enumerate(change.trail):
             until = change.trail[index + 1][1] if index + 1 < len(change.trail) else last
             until = until if gone is None else min(until, gone)
@@ -152,7 +175,7 @@ class Picture:
     def stations(self) -> list[model.Station]:
         out, unread = [], self._unread()
         for name in ORDER:
-            here = [c for c in self.changes if name not in unread and c.station == name and (c.since >= self.f.since or not self.ended_here(c))]
+            here = [c for c in self.current if name not in unread and c.station == name and (c.since >= self.f.since or not self.ended_here(c))]
             before = middle(self.spent(name, self.f.since - WEEK, self.f.since))
             usual = self.usual[name]
             out.append(model.Station(
@@ -196,7 +219,7 @@ class Picture:
             moving = c.station in ("building", "review", "checks", "queue", "main") and not self.ended_here(c)
             return (0 if moving else 1 if c.since >= self.f.since else 2, -c.since)
 
-        shown = sorted((c for c in self.changes if c.since >= self.f.since or not self.ended_here(c)), key=rank)
+        shown = sorted((c for c in self.current if c.since >= self.f.since or not self.ended_here(c)), key=rank)
         doing = {w.doing: w.key for w in reversed(self.workers) if w.doing}
         doing |= {w.doing: w.key for w in reversed(self.workers) if w.doing and w.kind == "agent"}
         return [self._item(c, doing.get(c.key)) for c in shown[:MOST]], max(0, len(shown) - MOST)
@@ -217,7 +240,7 @@ class Picture:
     def _worked_on(self, agent: dict[str, Any]) -> Change | None:
         """The change in the folder of an agent, by its branch or by the folder an issue names."""
         change = self.collection.branches.get(str(agent.get("branch") or "")) or self.collection.folders.get(str(agent.get("folder")))
-        return change if change is not None and change.key in self.by_key else None
+        return self.by_key.get(change.key) if change is not None else None
 
     def _agents(self) -> list[model.Worker]:
         out = []

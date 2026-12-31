@@ -204,6 +204,46 @@ def test_a_merge_said_twice_is_one_merge():
     assert answer.items[0].sha == "ab" * 20
 
 
+def test_a_closed_follow_up_leaves_the_previous_delivery_and_ends_its_check_time():
+    beads = [flow_kit.issue("aaa11", "A", 18, status="closed", closed_at=iso(ago(1)))]
+    delivered = [
+        core(1, "review", 15, bead="aaa11", branch="fix/first"),
+        core(1, "checks", 14), core(1, "main", 13, sha="ab" * 20),
+        line("cut", 12, repo="core", version="1.0.0rc1", holds=[1]),
+        line("published", 11, repo="core", version="1.0.0rc1"),
+    ]
+    follow_up = [core(2, "review", 8, bead="aaa11", branch="fix/follow-up"), core(2, "checks", 7, sha="cd" * 20)]
+    unrelated = [core(3, "checks", 0.5)]
+    queue = [{"repo": "core", "pr": 2, "status": "queued", "added": ago(7)}]
+    lines = [*delivered, *follow_up, core(2, "closed", 3), *unrelated]
+    before = draw(delivered, beads)
+    answer = draw(lines, beads, queue=queue, queue_at=NOW)
+    assert {s.id: s.count for s in answer.stations if s.count} == {"checks": 1, "candidate": 1}
+    assert {i.pr for i in answer.items} == {1, 3}
+    assert next(i for i in answer.items if i.pr == 1) == before.items[0]
+    assert sum(hour.merged for hour in answer.hours) == sum(hour.merged for hour in before.hours) == 1
+    assert answer.candidates == before.candidates and answer.measures.lead_time == before.measures.lead_time
+    historical = picture.Picture(facts.Facts(now=NOW, lines=lines, beads=beads, beads_at=NOW))
+    assert historical.there([(ago(6), ago(5)), (ago(2), ago(1))])["checks"] == [1, 0]
+
+
+@pytest.mark.parametrize(("closed", "active"), [(2, 1), (1, 2)])
+def test_a_closed_sibling_never_sets_the_other_pull_requests_station(closed, active):
+    beads = [flow_kit.issue("aaa11", "A", 18, status="in_progress")]
+    lines = [
+        core(1, "review", 10, bead="aaa11", branch="fix/first", sha="ab" * 20),
+        core(1, "checks", 9),
+        core(2, "review", 8, bead="aaa11", branch="fix/second", sha="cd" * 20),
+        core(2, "checks", 7),
+        core(closed, "closed", 3),
+    ]
+    [item] = draw(lines, beads).items
+    assert (item.pr, item.station, item.since) == (active, "checks", iso(ago(9 if active == 1 else 7)))
+    assert item.branch == ("fix/first" if active == 1 else "fix/second")
+    reopened = draw([*lines, core(closed, "review", 2), core(closed, "checks", 1)], beads)
+    assert [(i.pr, i.station) for i in reopened.items] == [(closed, "checks")]
+
+
 def test_the_members_of_a_combined_pull_request_have_their_own_titles():
     answer = draw([core(5, "main", 8, title="fix: combine of 2 queued changes: #3, #4", members=[3, 4], titles={"3": "docs: a word"})])
     assert {(i.pr, i.title, i.kind) for i in answer.items} == {(3, "a word", "chore"), (4, "Pull request 4", None)}
