@@ -103,6 +103,22 @@ def test_pull_requests_today_week_open_states_and_urls(tmp_path):
     assert not fake.writes()
 
 
+def test_activity_keeps_only_the_bot_flag_for_open_and_merged_pulls(tmp_path):
+    fake = world()
+    fake.on("-F repo=heinzel", listing(open_pr(10) | {"author": {"__typename": "Bot", "login": "fixture-app"}},
+                                       open_pr(11) | {"author": {"__typename": "User", "login": "fixture-person"}},
+                                       open_pr(12) | {"author": None}))
+    fake.on("q=is:pr is:merged", search([pr_node("heinzel", 13, merged=H) | {
+        "author": {"__typename": "User", "login": "fixture-automation[bot]"}}]))
+    answer = run(tmp_path, fake, "--format", "json").stdout
+    prs = json.loads(answer)["prs"]
+    assert {row["number"]: row["author_is_bot"] for row in prs["open_list"]} == {10: True, 11: False, 12: None, 20: None}
+    assert [row["author_is_bot"] for row in prs["merged_list"]] == [True]
+    assert "fixture-" not in answer
+    assert sum("graphql" in call for call in fake.lines()) == 2 + len(REPOS)
+    assert sum("author { __typename login }" in call for call in fake.lines()) == 2 + len(REPOS)
+
+
 def test_beads_flow_priorities_kinds_oldest_urgent_and_repos(tmp_path):
     data = json.loads(run(tmp_path, world(), "--format", "json").stdout)
     beads = data["beads"]

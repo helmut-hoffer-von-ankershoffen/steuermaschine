@@ -27,7 +27,7 @@ from ..queue_lib import core_facts, hzlib
 from ..release_lib import rc
 from ..release_lib.versions import RC_SUFFIX
 from . import legacy
-from .decide import unknown
+from .decide import ACTIVE, candidate_run, durations, unknown
 
 
 @dataclass
@@ -105,7 +105,7 @@ def probe_main(w: World) -> dict[str, Any]:
 
 
 def probe_runs(w: World) -> list[Any]:
-    return w.gh_json(["run", "list", "-R", w.repo, "-L", "60", "--json", "databaseId,headBranch,headSha,status,conclusion,workflowName,event,createdAt"])
+    return w.gh_json(["run", "list", "-R", w.repo, "-L", "60", "--json", "databaseId,headBranch,headSha,status,conclusion,workflowName,event,createdAt,updatedAt"])
 
 
 def probe_active_runs(w: World) -> dict[str, Any]:
@@ -392,6 +392,37 @@ def probe_focus(w: World) -> list[Any]:
     return out
 
 
+# ---------------------------------------------------------------- candidate history
+def _active_history_rows(value: object) -> list[dict]:
+    return [row for row in value if isinstance(row, dict) and str(row.get("status")) in ACTIVE] if isinstance(value, list) else []
+
+
+def collect_times(w: World, state: dict) -> None:
+    """Ask only for a running candidate's own history. gh pages through the workflow, independently of other traffic."""
+    inventory = state.get("active_runs") or {}
+    active = _active_history_rows(inventory.get("runs") if isinstance(inventory, dict) else None)
+    # The independent inventory can time out or truncate even when the candidate is in the recent run list.
+    active += _active_history_rows(state.get("runs"))
+    for cut, key in ((False, "release_times"), (True, "cut_times")):
+        if not any(candidate_run(row, cut=cut) for row in active):
+            continue
+        try:
+            # GitHub has no release-branch prefix filter. Bound that scan and never imply it was exhaustive.
+            limit = 20 if cut else 300
+            workflow = rc.CUT_WORKFLOW if cut else core_facts.ci_file()
+            rows = w.gh_json(["run", "list", "-R", w.repo, "--workflow", workflow, "--status", "completed",
+                              "-L", str(limit), "--json", "databaseId,headBranch,status,conclusion,workflowName,createdAt,updatedAt"],
+                             timeout=10)
+            if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+                raise RuntimeError("unreadable candidate history")
+            sample = durations(rows, cut=cut)
+            if len(rows) >= limit and len(sample) < 5:
+                raise RuntimeError("candidate history incomplete")
+            state[key] = sample
+        except Exception as exc:
+            state[key] = unknown(exc)
+
+
 # ---------------------------------------------------------------- all of them, under one deadline
 def collect(w: World, live: bool = False, budget: float | None = None) -> dict[str, Any]:
     """Run every probe in parallel under one deadline; a late or failing probe becomes {'unknown': why}."""
@@ -430,6 +461,7 @@ def collect(w: World, live: bool = False, budget: float | None = None) -> dict[s
         state["main_workload"] = probe_main_workload(w, state)
     except Exception as exc:
         state["main_workload"] = unknown(exc)
+    collect_times(w, state)
     return state
 
 

@@ -34,6 +34,7 @@ class Facts:
     timer: dict[str, Any] = field(default_factory=dict)  # the last look of the build timer
     tries: list[dict[str, Any]] = field(default_factory=list)  # pull requests per day, and those green at the first try
     home: str = ""  # the folder the coordinator works in
+    pr_authors: dict[tuple[str, int], bool] = field(default_factory=dict)
     at_work: list[dict[str, Any]] = field(default_factory=list)  # how many agents and virtual machines were, only for the history
 
     @property
@@ -60,6 +61,32 @@ def tries(state: Path, metrics: Any, since: float) -> list[dict[str, Any]]:
     return [days[day] for day in sorted(days)]
 
 
+def pr_authors(state: Path) -> dict[tuple[str, int], bool]:
+    """The bot flags from the existing activity cache, matched only to the same repository and PR number."""
+    cached = read(state / "status-activity.json")
+    activity = cached.get("activity") if isinstance(cached, dict) else None
+    prs = activity.get("prs") if isinstance(activity, dict) else None
+    if not isinstance(prs, dict):
+        return {}
+    known: dict[tuple[str, int], bool] = {}
+    aliases = {names.word(full) for row in _rows(prs.get("repos"))
+               if (full := str(row.get("repo") or "").lower()) not in names.ACTIVITY_REPOS}
+    ambiguous: set[tuple[str, int]] = set()
+    for row in [*_rows(prs.get("merged_list")), *_rows(prs.get("open_list"))]:
+        full = str(row.get("repo") or "").lower()
+        number, bot = row.get("number"), row.get("author_is_bot")
+        if type(number) is not int or number <= 0:
+            continue
+        if (repo := names.ACTIVITY_REPOS.get(full)) is None:
+            ambiguous.add((names.word(full), number))
+        elif type(bot) is bool:
+            known[full, number] = bot
+    # Flow records retain the display name. A configured alias can collide with an older card even
+    # when its PR is absent from the current lists. Old caches may report only the conflicting rows.
+    return {key: bot for key, bot in known.items() if names.word(key[0]) not in aliases
+            and (names.word(key[0]), key[1]) not in ambiguous}
+
+
 def load(state: Path, settings: Any, tracker_root: str, now: float, hours: float, days: float = 0) -> Facts:
     """The facts for a window of HOURS, or for the history of DAYS."""
     found = export.load(tracker_root) if tracker_root else None
@@ -69,5 +96,5 @@ def load(state: Path, settings: Any, tracker_root: str, now: float, hours: float
     return Facts(now=now, hours=hours, lines=record.lines(now - LOOK_BACK - days * DAY), beads=list(found.beads) if found else [], beads_at=found.taken_at if found else None,
                  queue=[{**row, "repo": names.word(str(row.get("repo")))} for row in _rows(read(queue).get("items"))], queue_at=changed(queue),
                  agents=[places.work(row) for row in seen.agents(now, DAY)], place=driver.current().this.capitalize(), machines=read(record.folder() / machines.FILE),
-                 timer=read(state / "rc-timer.json"), tries=tries(state, metrics.get("first_try"), now - max(hours * 3600 + 7 * DAY, (days + 1) * DAY)),
+                 timer=read(state / "rc-timer.json"), pr_authors=pr_authors(state), tries=tries(state, metrics.get("first_try"), now - max(hours * 3600 + 7 * DAY, (days + 1) * DAY)),
                  home=str(Path(str(records)).expanduser()) if records else "", at_work=at_work.lines(now - (days + 1) * DAY) if days else [])

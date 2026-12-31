@@ -24,6 +24,8 @@ alone: a warning on stderr does not make it unreadable.
 invalid or out-of-order time gives an empty string. The age displayed for an open PR can use the time of its
 last update as a fallback. That fallback never enters the timing series.
 
+The rows carry `author_is_bot` from GitHub's author information, or `null` when the author type is unavailable.
+
 The same rows carry `branch_key` for a branch in its own public repository. This opaque identifier is the digest
 of the canonical repository and the case-sensitive branch name. It is empty on forks, on unrecognized repositories
 and when the branch is missing. Both fields come from existing GitHub queries.

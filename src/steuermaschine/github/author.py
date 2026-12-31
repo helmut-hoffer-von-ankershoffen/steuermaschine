@@ -17,6 +17,17 @@ ADDRESS = re.compile(r"(?<![\w.+\[\]-])(?:[\w.+\[\]-]++(?:@|%40|\\u0040)(?:local
 REFUSED = re.compile(r"invalid email address", re.IGNORECASE)
 
 
+def is_bot(actor: object) -> bool | None:
+    """Whether a GitHub GraphQL actor is a bot, or None without a known author type."""
+    if not isinstance(actor, dict):
+        return None
+    kind = actor.get("__typename")
+    login = actor.get("login")
+    if kind == "Bot" or (isinstance(login, str) and login.endswith("[bot]")):
+        return True
+    return False if kind in ("User", "Organization", "Mannequin") else None
+
+
 def checked(address: str, source: str) -> tuple[str, str]:
     """(ADDRESS, "") for a GitHub noreply address, else ("", why). The reason never repeats it: it may be a private one."""
     address = address.strip()

@@ -5,6 +5,11 @@ what is left.
 
 from __future__ import annotations
 
+import re
+from statistics import median
+
+from steuermaschine.statsreport import stamp
+
 from ..release_lib import versions
 from ..updater_hold import HELD, REJECTED, recovery
 from .words import Words
@@ -115,6 +120,35 @@ def candidate(runs: list[dict], prs: list[dict], active_receipt: dict | None) ->
             "run": latest.get("databaseId") if latest else None, "conclusion": latest.get("conclusion") if latest else None}
 
 
+def candidate_run(row: dict, *, cut: bool) -> bool:
+    branch = str(row.get("headBranch"))
+    if cut:
+        return row.get("workflowName") == "Candidate" and branch == "main"
+    return row.get("workflowName") == "CI" and bool(re.fullmatch(r"release/v[0-9]+\.[0-9]+\.[0-9]+" + versions.RC_SUFFIX, branch))
+
+
+def durations(runs: list[dict], *, cut: bool) -> list[float]:
+    """The five most recent durations of the same kind, including queue time."""
+    samples = []
+    for row in runs:
+        if not candidate_run(row, cut=cut) or row.get("status") != "completed" or row.get("conclusion") not in ("success", "failure", "timed_out"):
+            continue
+        start, end = stamp(row, "createdAt"), stamp(row, "updatedAt")
+        if start and end and end > start:
+            samples.append((start, (end - start).total_seconds()))
+    return [duration for _, duration in sorted(samples, reverse=True)[:5]]
+
+
+def measured(recent: object) -> str:
+    if not isinstance(recent, list):
+        return ""
+    if len(recent) < 3:
+        return ""
+    seconds = median(recent)
+    elapsed = f"{seconds / 60:.0f} min" if seconds >= 60 else f"{seconds:.0f} s"
+    return f" (median {elapsed} over {len(recent)} runs)"
+
+
 def open_alerts(alarms: object, w: Words) -> list[str]:
     """The unacknowledged ALERT lines of the alarm state, oldest first."""
     return [f"{w.alarm_text(e.get('text') or key)}  (silence: {w.alarm_ack(key)})" for key, e in open_alert_rows(alarms)]
@@ -171,8 +205,9 @@ def decide(s: dict, now: float, w: Words | None = None, stall_minutes: int = 15)
                      f"candidate v{v} CI green; merge or tag not verified")
             items.append(item("candidate-running", phase, w.release_why(v), "live"))
         else:
+            times = s.get("release_times")
             items.append(item("candidate-running", f"candidate v{v} {cand['state']} (PR #{cand['pr']}, CI run {cand['run']})",
-                              None, "first_attempt", f"candidate CI run {cand['run']} (about 85 min); watch with {w.release_status()}"))
+                              None, "first_attempt", f"candidate CI run {cand['run']}{measured(times)}; watch with {w.release_status()}"))
 
     # 2. main
     main_result = s.get("main_ci")
@@ -242,7 +277,7 @@ def decide(s: dict, now: float, w: Words | None = None, stall_minutes: int = 15)
         elif pr["checks"] == "red":
             items.append(item("pr-red", f"{label} red: {', '.join(pr['failing'])}", w.faillog(n), "cycle"))
         elif pr["checks"] == "pending":
-            items.append(item("pr-pending", f"{label} CI running ({pr['pending']} checks pending)", None, "sha", f"PR #{n} checks (about 25 min)"))
+            items.append(item("pr-pending", f"{label} CI running ({pr['pending']} checks pending)", None, "sha", f"PR #{n} checks"))
         elif pr["checks"] == "green" and pr["merge"] == "BLOCKED":
             items.append(item("pr-blocked-green", f"{label} every check green but BLOCKED", w.queue_why_pr(n), "sha"))
         elif pr["checks"] == "green":
@@ -365,6 +400,8 @@ def facts(s: dict, ci: dict, cand: dict | None, active_runs: list[dict]) -> list
         label = ", " + WORKLOAD_LABEL.get(ran, WORKLOAD_LABEL["unknown"])
     out.append((f"main: unknown: {main['unknown']}" if not known(main) else f"main {main.get('sha', '')[:8]} CI {ci['state']}"
                 + (f" (run {ci['run']}{label})" if ci.get("run") else "")) + "; " + running(s.get("active_runs") or {}, active_runs))
+    if any(candidate_run(row, cut=True) for row in active_runs):
+        out.append("Candidate build running" + measured(s.get("cut_times")))
     rel = s.get("releases")
     latest = rel.get("latest") or "" if known(rel) and rel else ""
     mini = s.get("mini") if known(s.get("mini")) else {}

@@ -43,6 +43,7 @@ class Item(Model):
     bead: str | None = None
     branch: str | None = None
     pr: int | None = None
+    author_is_bot: bool | None = Field(default=None, description="Whether GitHub reports a bot author; None when unknown.")
     sha: str | None = None
     version: str | None = None
     worker: str | None = None

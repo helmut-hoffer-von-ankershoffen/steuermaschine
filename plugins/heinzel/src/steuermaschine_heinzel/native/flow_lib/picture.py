@@ -233,6 +233,7 @@ class Picture:
         return model.Item(
             key=c.key, title=title[:400], says=says or None, kind=cast(Any, c.kind), priority=c.priority, repo=cast(Any, c.repo if c.repo in names.SHOWN else None),
             station=cast(Any, c.station), since=stamp(c.since), stuck=self.stuck(c), bead=c.bead or None, branch=c.branch[:120] or None, pr=c.pr,
+            author_is_bot=self.f.pr_authors.get((c.pr_repository, c.pr)) if c.pr is not None else None,
             sha=c.sha if re.fullmatch(r"[0-9a-f]{7,64}", c.sha) else None, version=c.version or None, worker=worker, asked_by=cast(Any, c.asked_by),
             trail=[model.Stop(station=cast(Any, name), at=stamp(at)) for name, at in c.trail])
 

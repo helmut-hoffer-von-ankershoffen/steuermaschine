@@ -10,7 +10,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-from . import record
+from . import names, record
 from .catch_up import epoch
 from .holds import RELEASE
 
@@ -18,6 +18,7 @@ Line = Mapping[str, Any]
 ORDER = {name: index for index, name in enumerate(record.STATIONS)}
 TRUNKS = ("main", "master")  # an agent there works on no change of its own
 BRIEF = 60.0  # passed through a station faster than this: no stop there
+OPEN_NOTE_SECONDS = 60.0  # the local ship note can follow GitHub's opening timestamp by a few seconds
 KINDS = {"bug": "bug", "feature": "feature"}
 REPOS = {"plugin": "plugins", "sm": "sm", "apple": "apple", "management": "management", "core": "core"}  # the label of an issue: the word here
 MERGED_LABEL = re.compile(r"^merged-(\d+)$")
@@ -37,6 +38,8 @@ class PullStep:
 
 @dataclass
 class PullDetails:
+    repository: str = ""  # the full identity of the named PR, never its display alias
+    identified_opening: tuple[str, float] | None = None
     branch: str = ""
     sha: str = ""
     says: str = ""
@@ -63,6 +66,7 @@ class Change:
     put_off: bool = False  # its issue is deferred
     last: bool = False  # no release will ever hold it: main is its end
     release: bool = False  # it only writes the number of a version, which is shown itself
+    pr_repository: str = ""  # the full identity of the named PR, never its display alias
     says: str = ""  # the first sentence of the description of its pull request
     prs: set[tuple[str, int]] = field(default_factory=set)
     events: list[tuple[float, str]] = field(default_factory=list)
@@ -248,8 +252,19 @@ class Collection:
         change.repo, change.pr, change.ended = *pr, None
         change.branch, change.sha, change.says, change.last = details.branch, details.sha, details.says, details.last
         change.release = change.release or RELEASE.match(str(row.get("title"))) is not None
-        if row.get("title") and not change.bead:
-            self._title(change, str(row["title"]))
+        if title := str(row.get("title") or ""):
+            full = str(row.get("pr_repository") or "").lower()
+            opening = details.identified_opening
+            duplicate_ship_note = (
+                not full and step == "review" and row.get("branch") and sha and opening is not None
+                and title == opening[0] and 0 <= at - opening[1] <= OPEN_NOTE_SECONDS
+            )
+            if not duplicate_ship_note:
+                details.repository = full if "/" in full and names.word(full) == repo else ""
+                details.identified_opening = (title, at) if details.repository and step == "review" else None
+            if not change.bead:
+                self._title(change, title)
+        change.pr_repository = details.repository
         self._branch(change, row)
         details.branch = change.branch
 
