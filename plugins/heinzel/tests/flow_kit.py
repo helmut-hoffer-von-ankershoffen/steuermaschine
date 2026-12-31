@@ -83,9 +83,12 @@ TIMER = {"action": "skipped", "reason": "main is red: run 123456789 at abcdef12 
 TRIES = [{"day": "2027-01-15", "runs": 4, "green": 3}, {"day": "2027-01-14", "runs": 6, "green": 3}, {"day": "2027-01-12", "runs": 10, "green": 9}]
 
 
-def fill(state: Path, tracker: Path) -> None:
+def fill(state: Path, tracker: Path, *, identify: bool = False) -> None:
     """Write the day as the files `sm flow` reads."""
-    record.append(sorted(LINES, key=lambda row: row["at"]))
+    record.append(sorted(
+        [{**row, "pr_repository": CORE} if identify and row.get("pr") and row.get("repo") == "core" else row for row in LINES],
+        key=lambda row: row["at"],
+    ))
     record.keep(state / "flow" / "machines.json", MACHINES)
     for agent, hours, folder, branch in (("b1", 0.01, "/work/quiet", "feat/quiet"), ("b2", 0.5, "/work/other", "fix/other")):
         record.keep(state / "flow" / "agents" / f"{agent}.json", {"id": agent, "session": "made-up", "agent": agent, "role": "", "folder": folder, "branch": branch,

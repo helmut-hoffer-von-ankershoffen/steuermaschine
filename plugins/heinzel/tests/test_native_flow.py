@@ -87,7 +87,7 @@ def test_the_json_is_the_contract(day):
 
 
 def test_flow_reads_only_the_bot_flag_for_the_same_repository_and_pull_request(tmp_path, state):
-    flow_kit.fill(state, tmp_path)
+    flow_kit.fill(state, tmp_path, identify=True)
     record.keep(state / "status-activity.json", {"activity": {"prs": {
         "merged_list": [{"repo": flow_kit.CORE, "number": 11, "author_is_bot": True}],
         "open_list": [{"repo": flow_kit.CORE, "number": 13, "author_is_bot": False, "author": "fixture-login"},
@@ -105,7 +105,7 @@ def test_flow_reads_only_the_bot_flag_for_the_same_repository_and_pull_request(t
 
 
 def test_flow_leaves_the_author_unknown_for_two_repositories_with_the_same_row_key(tmp_path, state):
-    flow_kit.fill(state, tmp_path)
+    flow_kit.fill(state, tmp_path, identify=True)
     record.keep(state / "status-activity.json", {"activity": {"prs": {
         "merged_list": [{"repo": flow_kit.CORE, "number": 11, "author_is_bot": True}],
         "open_list": [{"repo": "example-org/heinzel-core", "number": 11, "author_is_bot": False},
@@ -117,7 +117,7 @@ def test_flow_leaves_the_author_unknown_for_two_repositories_with_the_same_row_k
 
 
 def test_flow_leaves_the_author_unknown_for_a_configured_repository_alias(tmp_path, state):
-    flow_kit.fill(state, tmp_path)
+    flow_kit.fill(state, tmp_path, identify=True)
     record.keep(state / "status-activity.json", {"activity": {"prs": {
         "repos": [{"repo": flow_kit.CORE}, {"repo": "example-org/heinzel-core"}],
         "merged_list": [{"repo": flow_kit.CORE, "number": 11, "author_is_bot": True}],
@@ -126,8 +126,53 @@ def test_flow_leaves_the_author_unknown_for_a_configured_repository_alias(tmp_pa
     assert find(payload, pr=11)["author_is_bot"] is None
 
 
+@pytest.mark.parametrize("legacy", [False, True])
+def test_flow_keeps_a_foreign_card_unknown_after_its_repository_is_removed(tmp_path, state, legacy):
+    from steuermaschine_heinzel.native.flow_lib import catch_up
+
+    def pr(repo, number, title, hours, bot):
+        return {"repo": repo, "number": number, "title": title, "opened_at": iso(ago(hours)), "author_is_bot": bot}
+
+    def refresh(*rows):
+        record.keep(state / "status-activity.json", {"activity": {"prs": {
+            "open_list": list(rows), "repos": [{"repo": row["repo"]} for row in rows],
+        }}})
+        reader = catch_up.Sources(state, None, {}, NOW)
+        reader.know(record.lines())
+        return list(reader.opened())
+
+    foreign = pr("example-org/heinzel-core", 42, "fix: foreign renderer", 1, False)
+    [old] = refresh(foreign)
+    assert old["pr_repository"] == foreign["repo"]
+    if legacy:
+        old.pop("pr_repository")
+    record.append([old])
+    # The canonical PR with that number opened before the ordinary two-day catch-up window.
+    canonical = pr(flow_kit.CORE, 42, "chore: dependency updates", 72, True)
+    ongoing = pr(flow_kit.CORE, 43, "chore: ongoing packages", 96, True)
+    legacy_ongoing = record.line_of("review", ago(96), {"repo": "core", "pr": 43, "title": ongoing["title"]})
+    record.append([legacy_ongoing])
+    refreshed = refresh(canonical, ongoing)
+
+    before_proof = json.loads(run(tmp_path, "--format", "json", "flow"))
+    assert find(before_proof, pr=42)["author_is_bot"] is None
+    assert find(before_proof, pr=43)["author_is_bot"] is None
+
+    # An identified source can backfill a previously shortened entry without duplicating its visible stop.
+    new = catch_up.missing(refreshed, record.lines())
+    assert {row["pr"] for row in new} == {42, 43}
+    record.append(new)
+    assert catch_up.missing(refreshed, record.lines()) == []
+    after_proof = json.loads(run(tmp_path, "--format", "json", "flow"))
+    foreign_card = find(after_proof, pr=42)
+    assert foreign_card["title"] == "foreign renderer" and foreign_card["author_is_bot"] is None
+    live_card = find(after_proof, pr=43)
+    assert live_card["author_is_bot"] is True and len(live_card["trail"]) == 1
+    assert all("pr_repository" not in item for item in after_proof["items"])
+
+
 def test_a_malformed_activity_cache_leaves_the_author_unknown(tmp_path, state):
-    flow_kit.fill(state, tmp_path)
+    flow_kit.fill(state, tmp_path, identify=True)
     record.keep(state / "status-activity.json", {"activity": []})
     result = json.loads(run(tmp_path, "--format", "json", "flow"))
     assert find(result, pr=11)["author_is_bot"] is None

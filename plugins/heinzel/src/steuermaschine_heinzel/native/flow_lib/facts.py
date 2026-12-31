@@ -80,10 +80,11 @@ def pr_authors(state: Path) -> dict[tuple[str, int], bool]:
         if (repo := names.ACTIVITY_REPOS.get(full)) is None:
             ambiguous.add((names.word(full), number))
         elif type(bot) is bool:
-            known[repo, number] = bot
+            known[full, number] = bot
     # Flow records retain the display name. A configured alias can collide with an older card even
     # when its PR is absent from the current lists. Old caches may report only the conflicting rows.
-    return {key: bot for key, bot in known.items() if key[0] not in aliases and key not in ambiguous}
+    return {key: bot for key, bot in known.items() if names.word(key[0]) not in aliases
+            and (names.word(key[0]), key[1]) not in ambiguous}
 
 
 def load(state: Path, settings: Any, tracker_root: str, now: float, hours: float, days: float = 0) -> Facts:

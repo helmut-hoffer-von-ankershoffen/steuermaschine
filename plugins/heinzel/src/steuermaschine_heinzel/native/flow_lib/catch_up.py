@@ -68,6 +68,8 @@ class Known:
     def add(self, row: Line) -> bool:
         """Take ROW in; False when it is there already."""
         step = "main, named" if row["step"] == "main" and row.get("title") else str(row["step"])  # git names what the queue merged
+        if row["step"] == "review" and row.get("pr_repository"):
+            step += ", identified " + str(row["pr_repository"])
         step += ", last" if row["step"] == "main" and row.get("last") else ""
         step += ", held" if step == "promoted" and row.get("holds") else ""  # and says later what it could not say at first
         key = (step, subject(row))
@@ -100,6 +102,7 @@ class Sources:
     stopped: str = ""  # the one this look stopped at, "" when it came to its end
     known: set[tuple[Any, ...]] = field(default_factory=set)  # what git need not be asked again
     _released: dict[str, dict[str, float]] = field(default_factory=dict)
+    known_pulls: set[tuple[str, int]] = field(default_factory=set)
 
     @property
     def since(self) -> float:
@@ -127,6 +130,8 @@ class Sources:
     def know(self, rows: Iterable[Line]) -> None:
         """What ROWS, the lines of the record, already say."""
         for row in rows:
+            if row.get("pr"):
+                self.known_pulls.add((str(row.get("repo")), int(row["pr"])))
             if row["step"] == "main" and row.get("title"):
                 self.known.add(("main", row.get("repo"), row.get("pr")))
                 if row.get("last"):
@@ -142,16 +147,24 @@ class Sources:
     def opened(self) -> Iterator[Line]:
         """When a pull request was opened, with its title; its branch where sm opened it."""
         listed = read(self.state / "status-activity.json").get("activity", {}).get("prs", {})
-        rows = [(r.get("repo"), r.get("number"), r.get("opened_at"), r.get("title")) for r in [*listed.get("merged_list", []), *listed.get("open_list", [])]]
+        rows = [(r.get("repo"), r.get("number"), r.get("opened_at"), r.get("title"), key == "open_list")
+                for key in ("merged_list", "open_list") for r in _rows(listed.get(key))]
         if self.days > TICK_DAYS:
-            rows += [(found[1], r.get("number"), r.get("createdAt"), r.get("title")) for path in (self.state / "measurements").glob("merged-*.json")
+            rows += [(found[1], r.get("number"), r.get("createdAt"), r.get("title"), False)
+                     for path in (self.state / "measurements").glob("merged-*.json")
                      for r in _rows(read(path)) if (found := re.search(r"github\.com/([^/]+/[^/]+)/pull/", str(r.get("url"))))]
-        for repo, number, opened, title in rows:
+        for repo, number, opened, title, is_open in rows:
             at = epoch(opened)
-            if at is None or at < self.since or not number:
+            if at is None or not number:
                 continue
-            own = read(self.state / "pr-opened" / f"{re.sub(r'[^a-z0-9._-]+', '--', str(repo).lower())}-{int(number)}.json")
-            yield record.line_of("review", at, {"repo": names.word(str(repo)), "pr": int(number), "title": title, "branch": own.get("branch")})
+            full, number = str(repo or "").lower(), int(number)
+            name = names.word(full)
+            # Refresh identity on an ongoing card even if it opened before the ordinary catch-up window.
+            if at < self.since and not (is_open and (name, number) in self.known_pulls):
+                continue
+            own = read(self.state / "pr-opened" / f"{re.sub(r'[^a-z0-9._-]+', '--', full)}-{number}.json")
+            yield record.line_of("review", at, {"repo": name, "pr": number, "title": title,
+                                                "branch": own.get("branch"), "pr_repository": full})
 
     def queued(self) -> Iterator[Line]:
         """Each move of a pull request through the merge queue, from the queue's journals."""
@@ -180,6 +193,7 @@ class Sources:
             if found.pr is not None and ("last" if last else "main", name, found.pr) not in self.known:
                 yield record.line_of("main", found.at, {"repo": name, "pr": found.pr, "sha": found.sha, "title": found.title, "members": list(found.members),
                                                         "titles": clone.titles(found),
+                                                        "pr_repository": clone.slug(),
                                                         "last": last or None,
                                                         "bead": beads.get((name, str(found.pr)))})
 

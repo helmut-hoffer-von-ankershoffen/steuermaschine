@@ -10,7 +10,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-from . import record
+from . import names, record
 from .catch_up import epoch
 from .holds import RELEASE
 
@@ -37,6 +37,7 @@ class PullStep:
 
 @dataclass
 class PullDetails:
+    repository: str = ""  # the full identity of the named PR, never its display alias
     branch: str = ""
     sha: str = ""
     says: str = ""
@@ -63,6 +64,7 @@ class Change:
     put_off: bool = False  # its issue is deferred
     last: bool = False  # no release will ever hold it: main is its end
     release: bool = False  # it only writes the number of a version, which is shown itself
+    pr_repository: str = ""  # the full identity of the named PR, never its display alias
     says: str = ""  # the first sentence of the description of its pull request
     prs: set[tuple[str, int]] = field(default_factory=set)
     events: list[tuple[float, str]] = field(default_factory=list)
@@ -248,8 +250,12 @@ class Collection:
         change.repo, change.pr, change.ended = *pr, None
         change.branch, change.sha, change.says, change.last = details.branch, details.sha, details.says, details.last
         change.release = change.release or RELEASE.match(str(row.get("title"))) is not None
-        if row.get("title") and not change.bead:
-            self._title(change, str(row["title"]))
+        if row.get("title"):
+            full = str(row.get("pr_repository") or "").lower()
+            details.repository = full if "/" in full and names.word(full) == repo else ""
+            if not change.bead:
+                self._title(change, str(row["title"]))
+        change.pr_repository = details.repository
         self._branch(change, row)
         details.branch = change.branch
 
