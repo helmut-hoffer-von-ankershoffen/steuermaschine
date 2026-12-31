@@ -162,6 +162,53 @@ def test_a_pull_request_that_was_found_closed_later_counts_nowhere_after_its_las
     assert seen["asked"] == found["asked"] == [0, 1, 1, 0, 0, 0, 1]
 
 
+def test_history_resumes_a_checking_sibling_at_each_close():
+    beads = [flow_kit.issue("aaa11", "A", 30, status="in_progress")]
+    first = [core(1, "review", 18, bead="aaa11"), core(1, "checks", 17)]
+    second = [core(2, "review", 8, bead="aaa11"), core(2, "checks", 7), core(2, "closed", 3)]
+    third = [core(3, "review", 2.5, bead="aaa11"), core(3, "queue", 2), core(3, "closed", 1)]
+    lines = [*first, *second, *third]
+    answer = picture.Picture(facts.Facts(now=NOW, lines=lines, beads=beads, beads_at=NOW))
+    frames = [(ago(6), ago(5)), (ago(3), ago(2.5)), (ago(2), ago(1)), (ago(1), NOW)]
+    history_by_station = answer.there(frames)
+    assert history_by_station["checks"] == [1, 1, 0, 1]
+    assert history_by_station["queue"] == [0, 0, 1, 0]
+    assert history_by_station["building"] == [0, 0, 0, 0]
+
+
+def test_history_keeps_the_release_and_surviving_work_after_a_sibling_closes():
+    beads = [flow_kit.issue("aaa11", "A", 30, status="in_progress")]
+    before = [
+        core(1, "review", 18, bead="aaa11"), core(1, "main", 14),
+        line("promoted", 11, repo="core", version="1.0", holds=[1]),
+    ]
+    open_pr = [core(2, "review", 8, bead="aaa11"), core(2, "checks", 7)]
+    closed_pr = [core(3, "review", 6, bead="aaa11"), core(3, "queue", 5), core(3, "closed", 3)]
+    lines = [*before, *open_pr, *closed_pr]
+    answer = picture.Picture(facts.Facts(now=NOW, lines=lines, beads=beads, beads_at=NOW))
+    assert answer.released((ago(11.5), ago(10.5))) == 1
+    assert answer.released((ago(3.5), NOW)) == 0
+    assert answer.there([(ago(5), ago(4)), (ago(3), ago(2)), (ago(2), ago(1))])["checks"] == [0, 1, 1]
+
+
+def test_history_resumes_a_sibling_after_an_inferred_closure():
+    beads = [flow_kit.issue("aaa11", "A", 30, status="in_progress")]
+    lines = [
+        core(1, "review", 10, bead="aaa11"), core(1, "checks", 9),
+        core(2, "review", 8, bead="aaa11"), core(2, "queue", 7),
+        core(2, "closed", 3, **{"from": "backfill"}),
+    ]
+    answer = picture.Picture(facts.Facts(now=NOW, lines=lines, beads=beads, beads_at=NOW))
+    by_station = answer.there([(ago(6), ago(4)), (ago(2), ago(1))])
+    assert by_station["queue"] == [0, 0] and by_station["checks"] == [0, 1]
+
+
+def test_history_does_not_count_a_pull_request_between_close_and_reopen():
+    lines = [core(1, "checks", 9), core(1, "closed", 6), core(1, "checks", 3)]
+    answer = picture.Picture(facts.Facts(now=NOW, lines=lines))
+    assert answer.there([(ago(8), ago(7)), (ago(5), ago(4)), (ago(2), ago(1))])["checks"] == [1, 0, 1]
+
+
 def test_the_count_of_a_moment_and_the_average_up_to_it_are_the_same():
     lines = [OLD, *ship(1, ago(30), ago(26), "1.0.0rc1"), core(2, "review", 3), core(3, "checks", 2), core(4, "main", 5, last=True), core(5, "main", 30, last=True),
              line("promoted", 8, repo="core", version="1.0.0", holds=[1])]

@@ -138,12 +138,11 @@ class Picture:
         A stay that ended nobody knows when is left out."""
         gone = given_up(change)
         last = change.since + self.f.hours * 3600 if self.ended_here(change) else float("inf")
-        if change.ended is not None and change.station in ("review", "checks", "queue"):
-            last = min(last, change.ended)
         for index, (station, at) in enumerate(change.trail):
             until = change.trail[index + 1][1] if index + 1 < len(change.trail) else last
             until = until if gone is None else min(until, gone)
-            if until != change.found_ended:
+            until = min((closed for closed in change.closed_stops if at <= closed < until), default=until)
+            if until not in change.inferred_ends:
                 yield station, at, until
 
     def there(self, slots: Sequence[Frame]) -> dict[str, list[float]]:
@@ -159,7 +158,7 @@ class Picture:
         return {name: [total / (end - begin) for total, (begin, end) in zip(totals, slots, strict=True)] for name, totals in sums.items()}
 
     def released(self, frame: Frame) -> int:
-        return sum(1 for c in self.changes if c.station == "released" and frame[0] <= c.since < frame[1])
+        return sum(1 for c in self.changes if any(step == "released" and frame[0] <= at < frame[1] for at, step in c.events))
 
     def ended_here(self, change: Change) -> bool:
         """Main is the last stop of a change that no release will hold."""

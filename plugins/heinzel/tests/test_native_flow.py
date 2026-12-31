@@ -239,9 +239,10 @@ def test_a_closed_sibling_never_sets_the_other_pull_requests_station(closed, act
     ]
     [item] = draw(lines, beads).items
     assert (item.pr, item.station, item.since) == (active, "checks", iso(ago(9 if active == 1 else 7)))
-    assert item.branch == ("fix/first" if active == 1 else "fix/second")
+    branch_and_sha = {1: ("fix/first", "ab" * 20), 2: ("fix/second", "cd" * 20)}
+    assert (item.branch, item.sha) == branch_and_sha[active]
     reopened = draw([*lines, core(closed, "review", 2), core(closed, "checks", 1)], beads)
-    assert [(i.pr, i.station) for i in reopened.items] == [(closed, "checks")]
+    assert [(i.pr, i.station, i.branch, i.sha) for i in reopened.items] == [(closed, "checks", *branch_and_sha[closed])]
 
 
 def test_the_members_of_a_combined_pull_request_have_their_own_titles():

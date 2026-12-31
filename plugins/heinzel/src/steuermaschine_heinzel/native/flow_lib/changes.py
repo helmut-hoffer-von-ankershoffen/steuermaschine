@@ -27,6 +27,22 @@ CHORES = {"chore", "ci", "test", "docs", "refactor", "perf", "build", "style", "
 SUBJECT = re.compile(r"^([a-z]+)(?:\([^)]*\))?!?:\s*(\S.*)$")
 
 
+@dataclass(frozen=True)
+class PullStep:
+    at: float
+    step: str
+    pr: tuple[str, int]
+    inferred: bool = False
+
+
+@dataclass
+class PullDetails:
+    branch: str = ""
+    sha: str = ""
+    says: str = ""
+    last: bool = False
+
+
 @dataclass
 class Change:
     key: str
@@ -43,7 +59,6 @@ class Change:
     asked: float | None = None
     closed: float | None = None  # its issue is closed
     ended: float | None = None  # when its pull request ended without a merge
-    found_ended: float | None = None  # its end was found this late, when it was nobody knows
     active: bool = False  # its issue is in work
     put_off: bool = False  # its issue is deferred
     last: bool = False  # no release will ever hold it: main is its end
@@ -51,6 +66,9 @@ class Change:
     says: str = ""  # the first sentence of the description of its pull request
     prs: set[tuple[str, int]] = field(default_factory=set)
     events: list[tuple[float, str]] = field(default_factory=list)
+    pull_steps: list[PullStep] = field(default_factory=list)
+    inferred_ends: set[float] = field(default_factory=set)
+    closed_stops: set[float] = field(default_factory=set)
     trail: list[tuple[str, float]] = field(default_factory=list)
 
     @property
@@ -133,6 +151,7 @@ class Collection:
         self.worked: dict[str, float] = {}  # a branch: when an agent was first seen on it
         self.merged: set[tuple[str, int]] = set()
         self.closed_prs: set[tuple[str, int]] = set()
+        self.details: dict[tuple[str, int], PullDetails] = {}
         beads = list(beads)
         for row in beads:
             self.issue(row)
@@ -205,32 +224,39 @@ class Collection:
         pr = (repo, int(row["pr"]))
         if step == "closed":  # without a merge: its issue, if it has one, is where it was before
             self.closed_prs.add(pr)
-            if change.pr is not None and (change.repo, change.pr) != pr:
-                return
-            if change.bead and not any(name == "main" for _, name in change.events):
-                change.events.append((at, "building" if change.active else "asked"))
-            change.ended = at
-            if row.get("from") == "backfill":
-                change.found_ended = at
+            change.pull_steps.append(PullStep(at, step, pr, row.get("from") == "backfill"))
+            if change.pr is None or (change.repo, change.pr) == pr:
+                change.ended = at
             return
         if step not in ORDER:
             return
+        was_closed = pr in self.closed_prs
         self.closed_prs.discard(pr)
+        details = self.details.setdefault(pr, PullDetails())
         sha = str(row.get("sha") or "")
-        again = step == "review" and sha != "" and sha == change.sha and any(name in ("checks", "queue") for _, name in change.events)  # shipped twice: no move
+        again = step == "review" and not was_closed and sha != "" and sha == details.sha and any(
+            old.pr == pr and old.step in ("checks", "queue") for old in change.pull_steps
+        )  # shipped twice: no move
         if not again and (step != "main" or pr not in self.merged):  # a pull request merges once: git and the queue both say so, the first one counts
-            change.events.append((at, step))
+            self._step(change, pr, at, step)
         if step == "main":
             self.merged.add(pr)
-            change.last = row.get("last") is True or (change.last and change.pr == pr[1])
+            details.last = row.get("last") is True or details.last
+        if sha and not (details.sha.startswith(sha) and len(sha) < len(details.sha)):
+            details.sha = sha
+        details.says = str(row.get("says") or details.says)
         change.repo, change.pr, change.ended = *pr, None
-        if sha and not (change.sha.startswith(sha) and len(sha) < len(change.sha)):
-            change.sha = sha
-        change.says = str(row.get("says") or change.says)
+        change.branch, change.sha, change.says, change.last = details.branch, details.sha, details.says, details.last
         change.release = change.release or RELEASE.match(str(row.get("title"))) is not None
         if row.get("title") and not change.bead:
             self._title(change, str(row["title"]))
         self._branch(change, row)
+        details.branch = change.branch
+
+    @staticmethod
+    def _step(change: Change, pr: tuple[str, int], at: float, step: str) -> None:
+        change.events.append((at, step))
+        change.pull_steps.append(PullStep(at, step, pr))
 
     def _title(self, change: Change, text: str) -> None:
         change.title = text
@@ -263,13 +289,13 @@ class Collection:
         for pr in version.holds or []:
             change = self.of(*pr)
             if version.candidate:  # the request for a cut can be older than the last merge it took in
-                merged = [at for at, name in change.events if name == "main" and at <= version.tagged]
-                change.events.append((max([version.began, *merged]), "candidate"))
+                merged = [step.at for step in change.pull_steps if step.pr == pr and step.step == "main" and step.at <= version.tagged]
+                self._step(change, pr, max([version.began, *merged]), "candidate")
                 if version.rejected:
-                    change.events.append((version.steps["rejected"], "main"))
+                    self._step(change, pr, version.steps["rejected"], "main")
                     continue
             elif "promoted" in version.steps:
-                change.events.append((version.steps["promoted"], "released"))
+                self._step(change, pr, version.steps["promoted"], "released")
             else:
                 continue
             change.version = version.version
@@ -278,19 +304,54 @@ class Collection:
         return list({id(c): c for c in [*self.by_bead.values(), *self.by_pr.values()]}.values())
 
 
+def after_closures(change: Change) -> list[tuple[float, str]]:
+    """At a close, return to the last surviving sibling's station, or to the issue itself."""
+    steps = sorted(change.pull_steps, key=lambda step: (step.at, ORDER.get(step.step, len(ORDER))))
+    latest: dict[tuple[str, int], PullStep] = {}
+    current: tuple[str, int] | None = None
+    resumed: list[tuple[float, str]] = []
+    change.inferred_ends.clear()
+    change.closed_stops.clear()
+    for step in steps:
+        if step.step != "closed":
+            latest[step.pr] = step
+            current = step.pr
+            continue
+        prior = latest.get(step.pr)
+        if prior is None or ORDER[prior.step] >= ORDER["main"]:
+            continue
+        del latest[step.pr]
+        if current != step.pr:
+            continue
+        if step.inferred:
+            change.inferred_ends.add(step.at)
+        survivor = max(latest.values(), key=lambda event: (event.at, ORDER[event.step]), default=None)
+        current = survivor.pr if survivor is not None else None
+        if survivor is not None:
+            resumed.append((step.at, survivor.step))
+        elif change.bead:
+            resumed.append((step.at, "building" if change.active else "asked"))
+        else:
+            change.closed_stops.add(step.at)
+    return resumed
+
+
 def way(change: Change) -> list[tuple[str, float]]:
     """The trail out of the events: the first time at each stop, no stop that lasted less than a minute, nothing of before the merge after it."""
     given_up = bool(change.bead) and not change.active and change.closed is None and not change.prs  # begun once, now back among the asked
-    events = sorted((e for e in change.events if not (given_up and e[1] == "building")), key=lambda e: (e[0], ORDER[e[1]]))
+    resumed = after_closures(change) if any(step.step == "closed" for step in change.pull_steps) else []
+    events = sorted((e for e in [*change.events, *resumed] if not (given_up and e[1] == "building")), key=lambda e: (e[0], ORDER[e[1]]))
     if change.asked is not None and (not events or change.asked <= events[0][0]):  # an issue written down after the work began was never waiting
         events.insert(0, (change.asked, "asked"))
     trail: list[tuple[str, float]] = []
     for at, station in events:
-        if trail and (trail[-1][0] == station or (ORDER[trail[-1][0]] >= ORDER["main"] and ORDER[station] < ORDER["main"] and at - trail[-1][1] < BRIEF * 60)):
-            continue
-        if trail and at - trail[-1][1] < BRIEF and ORDER[station] > ORDER[trail[-1][0]] and trail[-1][0] != "main":
-            trail.pop()
-            if trail and trail[-1][0] == station:
+        if trail and not any(trail[-1][1] <= closed < at for closed in change.closed_stops):
+            last, arrived = trail[-1]
+            if (last == station and at not in change.inferred_ends) or (ORDER[last] >= ORDER["main"] and ORDER[station] < ORDER["main"] and at - arrived < BRIEF * 60):
                 continue
+            if at - arrived < BRIEF and ORDER[station] > ORDER[last] and last != "main":
+                trail.pop()
+                if trail and trail[-1][0] == station:
+                    continue
         trail.append((station, at))
     return trail
