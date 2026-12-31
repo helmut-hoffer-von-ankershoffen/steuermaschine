@@ -205,7 +205,7 @@ def decide(s: dict, now: float, w: Words | None = None, stall_minutes: int = 15)
                      f"candidate v{v} CI green; merge or tag not verified")
             items.append(item("candidate-running", phase, w.release_why(v), "live"))
         else:
-            times = s["release_times"] if "release_times" in s else durations(runs, cut=False)
+            times = s.get("release_times")
             items.append(item("candidate-running", f"candidate v{v} {cand['state']} (PR #{cand['pr']}, CI run {cand['run']})",
                               None, "first_attempt", f"candidate CI run {cand['run']}{measured(times)}; watch with {w.release_status()}"))
 

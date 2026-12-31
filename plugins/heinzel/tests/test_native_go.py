@@ -189,7 +189,9 @@ def test_running_candidate_names_only_measured_recent_ci_times():
                 "updatedAt": f"2026-10-{day:02}T08:{minutes:02}:00Z"}
 
     def waiting(*rows):
-        return rules.decide(state(prs=[pr_row(9, branch="release/v0.9.40")], runs=[running, *rows]), NOW)["waiting"]
+        sample = state(prs=[pr_row(9, branch="release/v0.9.40")], runs=[running, *rows],
+                       release_times=rules.durations(list(rows), cut=False))
+        return rules.decide(sample, NOW)["waiting"]
 
     sample = [history(4, 17), history(2, 20)]
     other = history(9, 55)
@@ -228,9 +230,12 @@ def test_candidate_history_survives_a_busy_repository(monkeypatch):
     cuts = [{**row, "headBranch": "main", "workflowName": "Candidate"} for row in release]
     unrelated = [run_row(i, branch="main") for i in range(130, 9, -1)]
     active = run_row(205, "release/v0.9.40", "in_progress", None)
-    sample = state(prs=[pr_row(9, branch="release/v0.9.40")], runs=[active, *unrelated[:59]])
-    probes.collect_times(History(), sample)
-    assert "median 14 min over 5 runs" in rules.decide(sample, NOW)["waiting"]
+    for inventory in ({"unknown": "active probe timed out"}, {"complete": False, "runs": []}):
+        sample = state(prs=[pr_row(9, branch="release/v0.9.40")], active_runs=inventory,
+                       runs=[active, *unrelated[:56], *reversed(release[-3:])])
+        assert rules.decide(sample, NOW)["waiting"] == "candidate CI run 205; watch with sm release status"
+        probes.collect_times(History(), sample)
+        assert "median 14 min over 5 runs" in rules.decide(sample, NOW)["waiting"]
     # The current timer cuts on main. These are a separate workflow, never mixed with release-branch CI.
     sample = state(runs=[{**active, "headBranch": "main", "workflowName": "Candidate"}])
     probes.collect_times(History(), sample)

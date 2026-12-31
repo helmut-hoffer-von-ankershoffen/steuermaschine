@@ -27,7 +27,7 @@ from ..queue_lib import core_facts, hzlib
 from ..release_lib import rc
 from ..release_lib.versions import RC_SUFFIX
 from . import legacy
-from .decide import candidate_run, durations, unknown
+from .decide import ACTIVE, candidate_run, durations, unknown
 
 
 @dataclass
@@ -392,13 +392,17 @@ def probe_focus(w: World) -> list[Any]:
     return out
 
 
-# ---------------------------------------------------------------- all of them, under one deadline
+# ---------------------------------------------------------------- candidate history
+def _active_history_rows(value: object) -> list[dict]:
+    return [row for row in value if isinstance(row, dict) and str(row.get("status")) in ACTIVE] if isinstance(value, list) else []
+
+
 def collect_times(w: World, state: dict) -> None:
     """Ask only for a running candidate's own history. gh pages through the workflow, independently of other traffic."""
     inventory = state.get("active_runs") or {}
-    active = inventory.get("runs") if isinstance(inventory, dict) else None
-    if not isinstance(active, list):
-        return
+    active = _active_history_rows(inventory.get("runs") if isinstance(inventory, dict) else None)
+    # The independent inventory can time out or truncate even when the candidate is in the recent run list.
+    active += _active_history_rows(state.get("runs"))
     for cut, key in ((False, "release_times"), (True, "cut_times")):
         if not any(candidate_run(row, cut=cut) for row in active):
             continue
@@ -419,6 +423,7 @@ def collect_times(w: World, state: dict) -> None:
             state[key] = unknown(exc)
 
 
+# ---------------------------------------------------------------- all of them, under one deadline
 def collect(w: World, live: bool = False, budget: float | None = None) -> dict[str, Any]:
     """Run every probe in parallel under one deadline; a late or failing probe becomes {'unknown': why}."""
     budget = float(budget or setting(w, "go_budget_seconds", 18))
