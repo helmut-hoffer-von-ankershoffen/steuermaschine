@@ -18,7 +18,7 @@ STEP_TIMEOUT = 8
 GH_API_VERSION = "X-GitHub-Api-Version: 2026-03-10"
 TEST = re.compile(r"FAILED (\S+::\S+)|^\s*FAIL\s+(\S+ > .+)$|^\s*\d+\) (\[[^\]]+\] › .+?)(?: \(\d|$)|✘\s+\d+ (\[[^\]]+\] › .+?)(?: \(\d|$)")
 STAMP = re.compile(r"^\d{4}-\d\d-\d\dT[\d:.]+Z\s?")
-ENV_OBJECT = re.compile(r"  [A-Za-z_][A-Za-z0-9_]*: \{")
+ENV_ASSIGNMENT = re.compile(r"  [A-Za-z_][A-Za-z0-9_-]*: (.*)")
 # Match gh run view's caret notation before handing text to the same test-name parser.
 CONTROLS = {code: f"^{chr(64 + code % 128)}" for code in (*range(32), *range(128, 160)) if code not in (9, 10, 11, 13)}
 type StepInventory = list[tuple[int, str]] | None
@@ -90,17 +90,22 @@ def _log_rows(rows: list[str]) -> list[str]:
             return []
         pending = []
         body = clean[stamp.end():]
+        if in_env and body != "##[endgroup]":
+            if not (assignment := ENV_ASSIGNMENT.fullmatch(body)):
+                return []
+            if assignment[1] == "{":
+                pending = ["{"]
+            continue
         if body.startswith("##[group]Run "):
+            if in_group:
+                return []
             in_group = True
         elif body == "##[endgroup]":
             in_group = in_env = False
         elif body == "env:" and in_group:
             in_env = True
-        if in_env:
-            if ENV_OBJECT.fullmatch(body):
-                pending = ["{"]
-        else:
-            verified.append(row)
+            continue
+        verified.append(row)
     return [] if in_env else verified
 
 

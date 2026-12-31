@@ -47,10 +47,18 @@ def response(text, status="200 OK"):
 
 def runner_environment(json_tail):
     return (line("##[group]Run verdict") + line("  shell: bash") + line("env:") + line("  RESULTS: {") + json_tail
-            + line("  DESCRIPTION: FAILED tests/untrusted.py::variable") + line("##[endgroup]"))
+            + line("  JOB-DESCRIPTION: FAILED tests/untrusted.py::variable") + line("##[endgroup]"))
 
 
 ENVIRONMENT = runner_environment('  "nested": {\n    "text": "FAILED tests/untrusted.py::json"\n  }\n}\n')
+
+
+@pytest.mark.parametrize("embedded", ["FAILED tests/b.py::new", "##[group]Run nested"])
+def test_stamped_non_environment_line_cannot_be_hidden_by_later_endgroup(embedded):
+    raw = ENVIRONMENT.removesuffix(line("##[endgroup]")) + line(embedded) + line("##[endgroup]") + line("FAILED tests/a.py::known")
+    archive = "".join(f"unit\ttest\t{row}\n" for row in raw.splitlines())
+    assert not fr._log_rows(raw.splitlines())
+    assert not fr._step_tests(archive)
 
 
 def test_read_attempt_targets_exact_failed_steps_and_caches_only_test_names(monkeypatch, tmp_path, capsys):
