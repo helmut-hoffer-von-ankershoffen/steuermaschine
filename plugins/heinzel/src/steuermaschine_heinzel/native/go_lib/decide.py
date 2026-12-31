@@ -5,6 +5,11 @@ what is left.
 
 from __future__ import annotations
 
+import re
+from statistics import median
+
+from steuermaschine.statsreport import stamp
+
 from ..release_lib import versions
 from ..updater_hold import HELD, REJECTED, recovery
 from .words import Words
@@ -115,6 +120,24 @@ def candidate(runs: list[dict], prs: list[dict], active_receipt: dict | None) ->
             "run": latest.get("databaseId") if latest else None, "conclusion": latest.get("conclusion") if latest else None}
 
 
+def candidate_times(runs: list[dict]) -> str:
+    """Observed wall time, including the wait for runners. Never quote a fixed ETA."""
+    samples = []
+    for row in runs:
+        if (row.get("workflowName") != "CI" or not re.fullmatch(r"release/v[0-9]+\.[0-9]+\.[0-9]+" + versions.RC_SUFFIX, str(row.get("headBranch")))
+                or row.get("status") != "completed" or row.get("conclusion") not in ("success", "failure", "timed_out")):
+            continue
+        start, end = stamp(row, "createdAt"), stamp(row, "updatedAt")
+        if start and end and end > start:
+            samples.append((start, (end - start).total_seconds()))
+    recent = sorted(samples, reverse=True)[:5]
+    if len(recent) < 3:
+        return ""
+    seconds = median(duration for _, duration in recent)
+    elapsed = f"{seconds / 60:.0f} min" if seconds >= 60 else f"{seconds:.0f} s"
+    return f" (median {elapsed} over {len(recent)} runs)"
+
+
 def open_alerts(alarms: object, w: Words) -> list[str]:
     """The unacknowledged ALERT lines of the alarm state, oldest first."""
     return [f"{w.alarm_text(e.get('text') or key)}  (silence: {w.alarm_ack(key)})" for key, e in open_alert_rows(alarms)]
@@ -172,7 +195,7 @@ def decide(s: dict, now: float, w: Words | None = None, stall_minutes: int = 15)
             items.append(item("candidate-running", phase, w.release_why(v), "live"))
         else:
             items.append(item("candidate-running", f"candidate v{v} {cand['state']} (PR #{cand['pr']}, CI run {cand['run']})",
-                              None, "first_attempt", f"candidate CI run {cand['run']} (about 85 min); watch with {w.release_status()}"))
+                              None, "first_attempt", f"candidate CI run {cand['run']}{candidate_times(runs)}; watch with {w.release_status()}"))
 
     # 2. main
     main_result = s.get("main_ci")

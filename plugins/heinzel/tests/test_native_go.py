@@ -181,6 +181,31 @@ def test_idle_and_cut_ready():
     assert cut["kind"] == "cut-ready" and cut["next"] == "sm release drive 0.9.40" and "Consumer pin" in cut["trap"]
 
 
+def test_running_candidate_names_only_measured_recent_ci_times():
+    running = run_row(10, "release/v0.9.40", "in_progress", None)
+
+    def history(day, minutes):
+        return {**run_row(day, f"release/v0.9.{day}"), "createdAt": f"2026-10-{day:02}T08:00:00Z",
+                "updatedAt": f"2026-10-{day:02}T08:{minutes:02}:00Z"}
+
+    def waiting(*rows):
+        return rules.decide(state(prs=[pr_row(9, branch="release/v0.9.40")], runs=[running, *rows]), NOW)["waiting"]
+
+    sample = [history(4, 17), history(2, 20)]
+    other = history(9, 55)
+    ignored = [{**other, key: value} for key, value in (
+        ("headBranch", "main"), ("headBranch", "release/validate"), ("workflowName", "Publish"),
+        ("status", "queued"), ("conclusion", "cancelled"),
+        ("createdAt", None), ("updatedAt", "bad"), ("updatedAt", other["createdAt"]))]
+    assert waiting(*ignored, *sample) == waiting() == "candidate CI run 10; watch with sm release status"
+    assert "median 17 min over 3 runs" in waiting(*sample, history(3, 5))
+    short = [{**history(i, 2), "headBranch": f"release/v1.0.0rc{i}",
+              "updatedAt": f"2026-10-{i:02}T08:00:25Z"} for i in range(1, 5)]
+    assert "median 25 s over 4 runs" in waiting(*short)
+    # The oldest, slow run is outside the five most recent, regardless of list order.
+    assert "median 17 min over 5 runs" in waiting(history(1, 50), history(6, 32), *sample, history(5, 6), history(3, 5))
+
+
 def test_candidate_main_and_queue_phases():
     failed = rules.decide(state(prs=[pr_row(9, branch="release/v0.9.40")], runs=[run_row(1), run_row(5, branch="release/v0.9.40", conclusion="failure")]), NOW)
     assert failed["kind"] == "candidate-failed" and failed["next"] == "sm ci why 5" and failed["then"].endswith("sm release drop 0.9.40")

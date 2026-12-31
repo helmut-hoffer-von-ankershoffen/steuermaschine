@@ -105,7 +105,7 @@ def probe_main(w: World) -> dict[str, Any]:
 
 
 def probe_runs(w: World) -> list[Any]:
-    return w.gh_json(["run", "list", "-R", w.repo, "-L", "60", "--json", "databaseId,headBranch,headSha,status,conclusion,workflowName,event,createdAt"])
+    return w.gh_json(["run", "list", "-R", w.repo, "-L", "60", "--json", "databaseId,headBranch,headSha,status,conclusion,workflowName,event,createdAt,updatedAt"])
 
 
 def probe_active_runs(w: World) -> dict[str, Any]:

@@ -723,7 +723,7 @@
    "next_for": null,
    "then": null,
    "trap": "First-attempt rule: a failed candidate job is never rerun; read ALL failures first (e2e lanes stop at the first one and hide the rest), fix forward, drop the candidate, cut again.",
-   "waiting": "candidate CI run 9 (about 85 min); watch with hz-release-status",
+   "waiting": "candidate CI run 9; watch with hz-release-status",
    "also": [
     "backlog: PR #5 (fix/x aaaaaaaaa) green, not queued -> hz-ship 5"
    ],
@@ -738,7 +738,7 @@
     "active runs: 9 CI release/v0.9.40"
    ]
   },
-  "text": "PHASE    candidate v0.9.40 running (PR #792, CI run 9)\nNEXT     nothing runnable now\nWAITING  candidate CI run 9 (about 85 min); watch with hz-release-status\nTRAP     First-attempt rule: a failed candidate job is never rerun; read ALL failures first (e2e lanes stop at the first one and hide the rest), fix forward, drop the candidate, cut again.\nALSO     backlog: PR #5 (fix/x aaaaaaaaa) green, not queued -> hz-ship 5\nSTATE    main 437bb247 CI green (run 1)\n         latest release v0.9.39; Mini CLI 0.9.39 (live not probed; --live)\n         candidate: v0.9.40 running\n         queue: empty; freeze off; nothing queued\n         active runs: 9 CI release/v0.9.40"
+  "text": "PHASE    candidate v0.9.40 running (PR #792, CI run 9)\nNEXT     nothing runnable now\nWAITING  candidate CI run 9; watch with hz-release-status\nTRAP     First-attempt rule: a failed candidate job is never rerun; read ALL failures first (e2e lanes stop at the first one and hide the rest), fix forward, drop the candidate, cut again.\nALSO     backlog: PR #5 (fix/x aaaaaaaaa) green, not queued -> hz-ship 5\nSTATE    main 437bb247 CI green (run 1)\n         latest release v0.9.39; Mini CLI 0.9.39 (live not probed; --live)\n         candidate: v0.9.40 running\n         queue: empty; freeze off; nothing queued\n         active runs: 9 CI release/v0.9.40"
  },
  {
   "now": 1800000000,
