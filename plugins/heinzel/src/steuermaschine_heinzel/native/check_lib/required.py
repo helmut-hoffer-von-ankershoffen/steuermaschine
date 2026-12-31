@@ -10,8 +10,14 @@ when it refuses that, and accepts the same run with the job green, its targets c
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Any
+
+from steuermaschine.config import child_environment
+from steuermaschine.protocols import Commands
+
+from .. import protected
 
 # Runs in the worktree's interpreter, which has PyYAML. A condition that only leaves out the homepage lane is none here: such a
 # head changes documents alone and never reaches the steps this is asked for.
@@ -56,3 +62,26 @@ def targets(sh: Any, wt: Path, workflow: str, aggregate: str) -> list[str]:
     except (ValueError, IndexError):
         found = []
     return [str(name) for name in found] if isinstance(found, list) else []
+
+
+def full_input_changes(commands: Commands, wt: str, ref: str, base: str, head: str) -> list[str]:
+    """The queue's full-PR execution inputs at the trusted ref that this exact check changes."""
+    env = child_environment(drop_prefixes=("GIT_",), GIT_NO_REPLACE_OBJECTS="1")
+
+    def git(*args: str) -> str:
+        result = commands.run(["git", *args], cwd=wt, env=env, timeout=30)
+        if result.rc:
+            raise ValueError(f"cannot read {args[0]} for the full PR execution inputs")
+        return result.out
+
+    trusted = git("rev-parse", ref).strip()
+    if not all(re.fullmatch(r"[a-f0-9]{40}", sha) for sha in (trusted, base, head)) or git("merge-base", trusted, head).strip() != base:
+        raise ValueError("the check head and base are not bound to the trusted base ref")
+    plan, gate = "scripts/focused_plan.py", "scripts/focused_gate.py"
+    present = git("ls-tree", "--name-only", "-z", trusted, "--", plan, gate).split("\0")
+    plan_inputs = protected.execution_inputs(git("show", f"{trusted}:{plan}") if plan in present else None)
+    inputs = protected.full_execution_inputs(git("show", f"{trusted}:{gate}") if gate in present else None, plan_inputs)
+    if not inputs:
+        return []
+    changed = git("diff", "--name-only", "--no-renames", "-z", base, head, "--").split("\0")
+    return sorted(inputs.intersection(changed))
