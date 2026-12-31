@@ -778,6 +778,14 @@ def settle(rt: Any, report: HeadCheck, ref: str, default: str, reason: str) -> H
     elif ref != default:  # checks measured from another base cover a part of the head: no proof of the head
         report.receipt_note = f"none: measured from --base {ref}, not from {default} (the setting preflight_base); run sm check without --base for the receipt"
     else:
+        if report.requires_full_pr:
+            retry = f"run sm check {quote(report.worktree)} with the default selection (omit --sel, --pytest-exact and --vitest-exact)"
+            try:
+                paths = required.full_input_changes(providers.commands, report.worktree, default, report.base, report.head)
+            except ValueError as exc:
+                raise Refuse(f"cannot verify full PR evidence for this selection: {exc}", retry) from None
+            if paths:
+                raise Refuse(f"this selection requires full PR evidence but changes its execution inputs: {', '.join(paths)}", retry)
         state = verdicts.record_check(providers.store, report.head, {"worktree": report.worktree, "branch": report.branch, "base": report.base, "at": providers.clock.now(),
                                                                      "command": report.command, "deferred": bool(report.ci_must_run), "ci_must_run": list(report.ci_must_run),
                                                                      **({"rerun_flaky": reason} if reason else {}), "requires_full_pr": report.requires_full_pr,

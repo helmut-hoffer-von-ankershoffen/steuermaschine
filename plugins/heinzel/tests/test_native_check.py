@@ -1889,3 +1889,55 @@ def test_a_command_the_run_lock_never_admits_ends_the_check_with_75_and_no_recei
     done = invoke(runtime, ["check", str(core)])
     assert done.exit_code == (1 if failing else 75), done
     assert runtime.providers.store.get_receipt(verdicts.CHECKS, HEAD) is None
+
+
+def test_full_pr_selection_cannot_seal_a_head_that_changes_its_execution_inputs(core, rt, tmp_path):  # noqa: F811
+    sel = tmp_path / "sel.json"
+    sel.write_text(json.dumps({"python": ["tests/unit/x_test.py"], "vitest": ["web/src/a.test.ts"]}))
+    hook = {**WEB, "web": ["web-tests=web exec vitest run ./src/a.test.ts"]}
+    machine = checkout(core, hook).on("git diff --name-only", "pyproject.toml")
+    machine.on("web exec vitest run", vitest_report(core, ["web/src/a.test.ts"]))
+    machine.on("junit_family=xunit1", pytest_report(core, '<testcase file="tests/unit/x_test.py"/>'))
+    machine.on("git ls-tree", "scripts/focused_plan.py\0scripts/focused_gate.py\0")
+    machine.on(f"git show {MAIN}:scripts/focused_plan.py", 'PROTECTED_FILES = ("Makefile",)')
+    machine.on(f"git show {MAIN}:scripts/focused_gate.py", 'FULL_EXECUTION_INPUTS = (*PROTECTED_FILES, "pyproject.toml", ".github/workflows/ci.yml")')
+    machine.on("git diff --name-only --no-renames -z", "Makefile\0.github/workflows/ci.yml\0pyproject.toml\0")
+    runtime = rt(machine)
+    done = invoke(runtime, ["check", str(core), "--sel", str(sel), "--pytest-exact", "--vitest-exact"])
+    assert done.exit_code != 0
+    assert all(path in done.stderr for path in ["Makefile", ".github/workflows/ci.yml", "pyproject.toml"])
+    assert "default selection" in done.stderr
+    assert not runtime.providers.store.get_receipt(verdicts.CHECKS, HEAD)
+    machine.on("web exec vitest run", "Vitest passed")  # the default run does not request a named-files JSON report
+    default = report(invoke(runtime, ["--format", "json", "check", str(core)]))
+    assert default.ready and default.receipt and not default.requires_full_pr
+    assert runtime.providers.store.get_receipt(verdicts.CHECKS, HEAD)["requires_full_pr"] is False
+
+
+@pytest.mark.parametrize(("problem", "why"), [
+    ("list", "cannot read ls-tree"),
+    ("blob", "cannot read show"),
+    ("malformed", "FULL_EXECUTION_INPUTS"),
+    ("diff", "cannot read diff"),
+    ("stale", "not bound"),
+])
+def test_unreadable_full_pr_inputs_never_seal_a_report(core, rt, problem, why):  # noqa: F811
+    machine = checkout(core)
+    machine.on("git ls-tree", "scripts/focused_gate.py\0")
+    machine.on(f"git show {MAIN}:scripts/focused_gate.py", 'FULL_EXECUTION_INPUTS = ("policy.txt",)')
+    if problem == "list":
+        machine.on("git ls-tree", Result(128))
+    elif problem == "blob":
+        machine.on(f"git show {MAIN}:scripts/focused_gate.py", Result(128))
+    elif problem == "malformed":
+        machine.on(f"git show {MAIN}:scripts/focused_gate.py", "FULL_EXECUTION_INPUTS = paths()")
+    elif problem == "diff":
+        machine.on("git diff --name-only", Result(128))
+    else:
+        machine.on("git merge-base", "c" * 40)
+    runtime = rt(machine)
+    green = check.HeadCheck.of("remote result", [], [], [], worktree=str(core), head=HEAD, base=MAIN, requires_full_pr=True)
+    from steuermaschine.engine import Refuse
+    with pytest.raises(Refuse, match=why):
+        check.settle(runtime, green, "origin/main", "origin/main", "")
+    assert not runtime.providers.store.get_receipt(verdicts.CHECKS, HEAD)
