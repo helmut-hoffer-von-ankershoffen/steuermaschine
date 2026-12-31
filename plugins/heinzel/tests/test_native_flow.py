@@ -93,7 +93,7 @@ def test_flow_reads_only_the_bot_flag_for_the_same_repository_and_pull_request(t
         "open_list": [{"repo": flow_kit.CORE, "number": 13, "author_is_bot": False, "author": "fixture-login"},
                       {"repo": flow_kit.CORE, "number": 18, "author_is_bot": "true"},
                       {"repo": "example-org/heinzel-plugins", "number": 12, "author_is_bot": True},
-                      {"repo": "example-org/core", "number": 13, "author_is_bot": True}],
+                      {"repo": "example-org/other-core", "number": 13, "author_is_bot": True}],
     }}})
     payload = run(tmp_path, "--format", "json", "flow")
     output = json.loads(payload)
@@ -102,6 +102,28 @@ def test_flow_reads_only_the_bot_flag_for_the_same_repository_and_pull_request(t
     assert find(output, pr=12)["author_is_bot"] is None
     assert find(output, pr=18)["author_is_bot"] is None
     assert "fixture-login" not in payload
+
+
+def test_flow_leaves_the_author_unknown_for_two_repositories_with_the_same_row_key(tmp_path, state):
+    flow_kit.fill(state, tmp_path)
+    record.keep(state / "status-activity.json", {"activity": {"prs": {
+        "merged_list": [{"repo": flow_kit.CORE, "number": 11, "author_is_bot": True}],
+        "open_list": [{"repo": "example-org/heinzel-core", "number": 11, "author_is_bot": False},
+                      {"repo": flow_kit.CORE, "number": 13, "author_is_bot": False}],
+    }}})
+    payload = json.loads(run(tmp_path, "--format", "json", "flow"))
+    assert find(payload, pr=11)["author_is_bot"] is None
+    assert find(payload, pr=13)["author_is_bot"] is False
+
+
+def test_flow_leaves_the_author_unknown_for_a_configured_repository_alias(tmp_path, state):
+    flow_kit.fill(state, tmp_path)
+    record.keep(state / "status-activity.json", {"activity": {"prs": {
+        "repos": [{"repo": flow_kit.CORE}, {"repo": "example-org/heinzel-core"}],
+        "merged_list": [{"repo": flow_kit.CORE, "number": 11, "author_is_bot": True}],
+    }}})
+    payload = json.loads(run(tmp_path, "--format", "json", "flow"))
+    assert find(payload, pr=11)["author_is_bot"] is None
 
 
 def test_a_malformed_activity_cache_leaves_the_author_unknown(tmp_path, state):

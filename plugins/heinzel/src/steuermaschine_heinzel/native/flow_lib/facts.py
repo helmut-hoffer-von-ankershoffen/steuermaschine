@@ -69,12 +69,21 @@ def pr_authors(state: Path) -> dict[tuple[str, int], bool]:
     if not isinstance(prs, dict):
         return {}
     known: dict[tuple[str, int], bool] = {}
+    aliases = {names.word(full) for row in _rows(prs.get("repos"))
+               if (full := str(row.get("repo") or "").lower()) not in names.ACTIVITY_REPOS}
+    ambiguous: set[tuple[str, int]] = set()
     for row in [*_rows(prs.get("merged_list")), *_rows(prs.get("open_list"))]:
-        repo = names.ACTIVITY_REPOS.get(str(row.get("repo") or "").lower())
+        full = str(row.get("repo") or "").lower()
         number, bot = row.get("number"), row.get("author_is_bot")
-        if repo is not None and type(number) is int and number > 0 and type(bot) is bool:
+        if type(number) is not int or number <= 0:
+            continue
+        if (repo := names.ACTIVITY_REPOS.get(full)) is None:
+            ambiguous.add((names.word(full), number))
+        elif type(bot) is bool:
             known[repo, number] = bot
-    return known
+    # Flow records retain the display name. A configured alias can collide with an older card even
+    # when its PR is absent from the current lists. Old caches may report only the conflicting rows.
+    return {key: bot for key, bot in known.items() if key[0] not in aliases and key not in ambiguous}
 
 
 def load(state: Path, settings: Any, tracker_root: str, now: float, hours: float, days: float = 0) -> Facts:
