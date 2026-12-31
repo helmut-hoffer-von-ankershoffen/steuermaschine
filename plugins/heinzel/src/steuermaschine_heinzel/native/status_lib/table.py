@@ -22,7 +22,7 @@ IGNORE = frozenset({"review"})
 
 QUERY = """query($owner: String!, $repo: String!) { repository(owner: $owner, name: $repo) {
   pullRequests(states: OPEN, first: 100, orderBy: {field: CREATED_AT, direction: DESC}) { nodes {
-    number isDraft mergeStateStatus title body createdAt updatedAt headRefName isCrossRepository labels(first: 10) { nodes { name } }
+    number isDraft mergeStateStatus title body createdAt updatedAt headRefName isCrossRepository author { __typename login } labels(first: 10) { nodes { name } }
     commits(last: 1) { nodes { commit { committedDate statusCheckRollup { contexts(first: 100) { nodes {
       __typename ... on CheckRun { name status conclusion } } } } } } } } } } }"""
 

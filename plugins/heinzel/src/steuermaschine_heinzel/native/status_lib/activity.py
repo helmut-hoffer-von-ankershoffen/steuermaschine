@@ -22,6 +22,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from steuermaschine.github.author import is_bot
 from steuermaschine.models import Model
 
 from ..release_lib import stage as stages
@@ -34,7 +35,7 @@ MAX_PAGES = 10  # a page holds 100 pull requests
 URGENT = 1  # P0 and P1
 OPEN_STATUSES = ("open", "in_progress", "blocked")
 SEARCH = """query($q: String!, $after: String) { search(query: $q, type: ISSUE, first: 100, after: $after) {
-  pageInfo { hasNextPage endCursor } nodes { ... on PullRequest { number title url createdAt mergedAt headRefName isCrossRepository repository { nameWithOwner } } } } }"""
+  pageInfo { hasNextPage endCursor } nodes { ... on PullRequest { number title url createdAt mergedAt headRefName isCrossRepository author { __typename login } repository { nameWithOwner } } } } }"""
 
 
 class RepoPrs(Model):
@@ -60,6 +61,7 @@ class OpenPr(Model):
     age_hours: int
     opened_at: str = ""
     branch_key: str = ""
+    author_is_bot: bool | None = None
 
 
 MERGED_LISTED = 300  # newest merges listed one by one, enough for two weeks
@@ -77,6 +79,7 @@ class MergedPr(Model):
     merged_at: str  # UTC
     opened_at: str = ""
     branch_key: str = ""
+    author_is_bot: bool | None = None
 
 
 class Release(Model):
@@ -302,12 +305,14 @@ def pull_requests(gh: Any, names: list[str], now: float, opened: Callable[[str, 
                 opened_at = _opened(node, now)
                 age = max(0, int((now - (epoch(opened_at or pr["updated"]) or now)) // 3600))
                 found.append(OpenPr(repo=name, number=pr["number"], title=str(node.get("title") or ""), state=group, why=why_of(pr),
-                                    url=f"https://github.com/{name}/pull/{pr['number']}", age_hours=age, opened_at=opened_at, branch_key=_branch(name, node)))
+                                    url=f"https://github.com/{name}/pull/{pr['number']}", age_hours=age, opened_at=opened_at, branch_key=_branch(name, node),
+                                    author_is_bot=is_bot(node.get("author"))))
     order = {"needs work": 0, "held": 1, "ready": 2, "pending": 3}
     found.sort(key=lambda o: (order.get(o.state, 3), -o.age_hours))
     listed_rows = list(rows.values())
     merges = [MergedPr(repo=rows[key].repo, number=int(n["number"]), title=str(n.get("title") or ""), url=str(n.get("url") or ""),
-                       merged_at=utc(at), opened_at=_opened(n, min(at, now)), branch_key=_branch(rows[key].repo, n))
+                       merged_at=utc(at), opened_at=_opened(n, min(at, now)), branch_key=_branch(rows[key].repo, n),
+                       author_is_bot=is_bot(n.get("author")))
               for n in merged_nodes if (at := epoch(n.get("mergedAt"))) is not None
               and (key := str((n.get("repository") or {}).get("nameWithOwner") or "").lower()) in rows]
     merges.sort(key=lambda m: m.merged_at, reverse=True)

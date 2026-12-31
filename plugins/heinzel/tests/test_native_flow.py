@@ -86,6 +86,31 @@ def test_the_json_is_the_contract(day):
     check(day)
 
 
+def test_flow_reads_only_the_bot_flag_for_the_same_repository_and_pull_request(tmp_path, state):
+    flow_kit.fill(state, tmp_path)
+    record.keep(state / "status-activity.json", {"activity": {"prs": {
+        "merged_list": [{"repo": flow_kit.CORE, "number": 11, "author_is_bot": True}],
+        "open_list": [{"repo": flow_kit.CORE, "number": 13, "author_is_bot": False, "author": "fixture-login"},
+                      {"repo": flow_kit.CORE, "number": 18, "author_is_bot": "true"},
+                      {"repo": "example-org/heinzel-plugins", "number": 12, "author_is_bot": True},
+                      {"repo": "example-org/core", "number": 13, "author_is_bot": True}],
+    }}})
+    payload = run(tmp_path, "--format", "json", "flow")
+    output = json.loads(payload)
+    assert find(output, pr=11)["author_is_bot"] is True
+    assert find(output, pr=13)["author_is_bot"] is False
+    assert find(output, pr=12)["author_is_bot"] is None
+    assert find(output, pr=18)["author_is_bot"] is None
+    assert "fixture-login" not in payload
+
+
+def test_a_malformed_activity_cache_leaves_the_author_unknown(tmp_path, state):
+    flow_kit.fill(state, tmp_path)
+    record.keep(state / "status-activity.json", {"activity": []})
+    result = json.loads(run(tmp_path, "--format", "json", "flow"))
+    assert find(result, pr=11)["author_is_bot"] is None
+
+
 def test_nothing_known_is_null_and_named_never_zero(tmp_path, state):
     answer = json.loads(run(tmp_path, "--format", "json", "flow"))
     check(answer)

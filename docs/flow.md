@@ -72,7 +72,8 @@ Fields may be added. None changes its meaning; a change that breaks a reader get
   characters: the first sentence of the pull request's description as `sm ship` published it, without Markdown and without lines that only
   name other pull requests; else the title of an issue the owner asked for himself. It is left out when there is neither, and when the
   sentence names an address, a login, a link, a path, a commit or code. No request to GitHub is made for it. Also `kind`, `priority`, `repo`, `stuck` (why it is held up), `bead`,
-  `branch`, `pr`, `sha`, `version`, `worker` (a key of `workers[]`) and `asked_by`.
+  `branch`, `pr`, `sha`, `version`, `worker` (a key of `workers[]`) and `asked_by`. `author_is_bot` is a boolean
+  for the item's pull request when the activity cache knows its GitHub author type, otherwise `null`.
 - `workers[]`: `key`, `kind` (`agent`, `machine`, `vm`, `loop`), `title`, `state` (`busy`, `idle`, `off`), `doing` (the key of a change), `place`,
   `since`, `note`, and for a machine `places`, the virtual machines it can run now.
 - `candidates[]`: `version`, `state` (`building`, `published`, `accepted`, `rejected`), `at` (when it reached that state), `began`, `published`

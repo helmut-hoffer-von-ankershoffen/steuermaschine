@@ -12,6 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from typing import Any
 
+from steuermaschine.github.author import is_bot
 from steuermaschine.localtime import duration
 from steuermaschine.models import Model
 
@@ -224,7 +225,7 @@ def open_pr(node: dict[str, Any], now: float, item: dict[str, Any] | None, holds
     threads = review_threads.parse({"data": {"repository": {"pullRequest": {"reviewThreads": node.get("reviewThreads") or {}}}}})
     frozen, release_holds = holds
     return OpenPr(repo=repo.split("/")[-1], number=int(node["number"]), title=str(node.get("title") or ""), author=login,
-                  bot=author.get("__typename") == "Bot" or login.endswith("[bot]"), dependabot="dependabot" in login.lower(),
+                  bot=is_bot(author) is True, dependabot="dependabot" in login.lower(),
                   draft=bool(node.get("isDraft")), created=created, age=age_bucket(seconds), open_for=duration(seconds), ci=ci_state(node),
                   merge=merge_class(node), merge_state=state, queue=str(item.get("status") or "") if item else "",
                   why=why.verdict(f"{repo} {node['number']}", "OPEN", state, check_states(node), item, frozen, release_holds, main_ok, threads))
