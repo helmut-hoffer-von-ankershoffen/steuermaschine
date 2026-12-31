@@ -1,13 +1,15 @@
 """Failing jobs and tests of a specific run attempt, cached only after a complete read."""
 
+import json
 import re
 import sys
 
 from steuermaschine.defaults import FileStore
 from steuermaschine.github.logs import api_words
+from steuermaschine.hashing import canonical_sha256
 
 from ... import state as statedir
-from . import hzlib, wire
+from . import hzlib, run_jobs, wire
 
 CACHE = statedir.path("flakes")
 FAILURE = frozenset(("action_required", "failure", "startup_failure", "timed_out"))  # gh --log-failed
@@ -35,21 +37,11 @@ def test_names(log: str) -> list[str]:
     """Failing test names out of a `--log-failed` text (pytest FAILED lines, vitest FAIL lines, Playwright failures)."""
     names = []
     for raw in log.splitlines():
-        line = STAMP.sub("", raw.split("\t")[-1]).strip()
+        line = STAMP.sub("", raw.split("\t")[-1].removeprefix("\ufeff")).strip()
         match = TEST.search(line)
         if match:
             names.append(next(g for g in match.groups() if g).strip())
     return names
-
-
-def tests_by_job(log: str) -> dict:
-    """Failing test names of a `--log-failed` text grouped by the job name GitHub prefixes to every line."""
-    grouped: dict = {}
-    for raw in log.splitlines():
-        job, sep, _rest = raw.partition("\t")
-        if sep:
-            grouped.setdefault(job, []).extend(test_names(raw))
-    return grouped
 
 
 def _failed_steps(job: dict) -> StepInventory:
@@ -63,7 +55,7 @@ def _failed_steps(job: dict) -> StepInventory:
             return None
         number, name, conclusion = step.get("number"), step.get("name"), step.get("conclusion")
         if (type(number) is not int or number < 1 or number in seen or not isinstance(name, str) or not name
-                or "\t" in name or step.get("status") != "completed"
+                or name.splitlines() != [name] or "\t" in name or step.get("status") != "completed"
                 or conclusion not in (*FAILURE, "success", "skipped", "neutral", "cancelled")):
             return None
         seen.add(number)
@@ -72,16 +64,8 @@ def _failed_steps(job: dict) -> StepInventory:
     return sorted(found) or None
 
 
-def _specific_logs(repo: str, run_id: int, attempt: int, failed: list[dict], inventory: list[StepInventory]) -> str:
-    ids = set()
-    requests = []
-    for job, steps in zip(failed, inventory, strict=True):
-        jid = job.get("id")
-        if (type(jid) is not int or jid < 1 or jid in ids or type(job.get("run_id")) is not int or job["run_id"] != run_id
-                or type(job.get("run_attempt")) is not int or job["run_attempt"] != attempt or not steps):
-            return ""
-        ids.add(jid)
-        requests.extend((jid, job["name"], number, step) for number, step in steps)
+def _specific_logs(repo: str, failed: list[dict], inventory: list[StepInventory]) -> str:
+    requests = [(job["id"], job["name"], number, step) for job, steps in zip(failed, inventory, strict=True) for number, step in steps or []]
     if len(requests) > STEP_LIMIT:
         return ""
 
@@ -102,47 +86,62 @@ def _specific_logs(repo: str, run_id: int, attempt: int, failed: list[dict], inv
     return "\n".join(logs)
 
 
-def _archive_complete(log: str, failed: list[dict], inventory: list[StepInventory]) -> bool:
-    seen: dict[str, set[str]] = {}
+def _step_tests(log: str) -> dict[str, dict[str, list[str]]]:
+    seen: dict[str, dict[str, list[str]]] = {}
     for raw in log.splitlines():
         parts = raw.split("\t", 2)
         if len(parts) != 3:
-            return False
+            return {}
         if parts[2].strip():
-            seen.setdefault(parts[0], set()).add(parts[1])
-    if seen.keys() != {job["name"] for job in failed}:
-        return False
-    for job, steps in zip(failed, inventory, strict=True):
-        found = seen[job["name"]]
-        expected = [name for _, name in steps or []]
-        # Older gh can fall back to the full job log, tagged UNKNOWN STEP.
-        if found == {"UNKNOWN STEP"} and "UNKNOWN STEP" not in expected:
-            continue
-        if len(found) != len(expected) or found != set(expected):
-            return False
-    return True
+            if not STAMP.match(parts[2].removeprefix("\ufeff")):
+                return {}
+            seen.setdefault(parts[0], {}).setdefault(parts[1], []).extend(test_names(raw))
+    return seen
+
+
+def _job_tests(steps: StepInventory, found: dict[str, list[str]]) -> list[str] | None:
+    """None means unreadable. An empty list means no complete per-step test evidence to classify the job by."""
+    expected = [name for _, name in steps or []]
+    if found.keys() == {"UNKNOWN STEP"} and "UNKNOWN STEP" not in expected:
+        # Older gh can supply the full job log. It can only stand in for one failed step.
+        if not expected:
+            return []  # the full log is displayable, but no failed step can be identified
+        return found["UNKNOWN STEP"] if len(expected) == 1 else None
+    if len(found) != len(expected) or found.keys() != set(expected):
+        return None
+    return [test for names in found.values() for test in names] if all(found.values()) else []
 
 
 def _attempt_tests(repo: str, run_id: int, attempt: int, jobs: list[dict]) -> dict | None:
-    if not any(job.get("conclusion") == "failure" for job in jobs):
+    if not run_jobs.valid_attempt(jobs, run_id, attempt) or not any(job["conclusion"] == "failure" for job in jobs):
         return None
     failed = [job for job in jobs if job.get("conclusion") in FAILURE]
     names = {job["name"] for job in failed}
     if (sum(job["name"] in names for job in jobs) != len(names)
             or any(not name or name.splitlines() != [name] or "\t" in name for name in names)):
         return None  # gh's name-prefixed archive cannot disambiguate these jobs
-    cache, key = FileStore(CACHE), f"{repo}-{run_id}-{attempt}"
-    if saved := cache.load("attempt-failures", key):
-        if saved["by_job"].keys() == names:
-            return saved
     inventory = [_failed_steps(job) for job in failed]
-    log = _specific_logs(repo, run_id, attempt, failed, inventory)
+    exact = all(steps and all(job.get(field) is not None for field in ("id", "run_id", "run_attempt"))
+                for job, steps in zip(failed, inventory, strict=True))
+    fingerprint = canonical_sha256(json.dumps([(job.get("id"), job["name"], job["conclusion"], steps)
+                                               for job, steps in zip(failed, inventory, strict=True)]))
+    cache, key = FileStore(CACHE), f"{repo}-{run_id}-{attempt}-{fingerprint}"
+    if exact and (saved := cache.load("attempt-failures", key)):
+        return saved
+    log = _specific_logs(repo, failed, inventory) if exact else ""
     if not log:
         log = gh("run", "view", str(run_id), "-R", repo, "--attempt", str(attempt), "--log-failed")
-        if not _archive_complete(log, failed, inventory):
+        if not log.endswith("\n"):
             return None
-    data = {"tests": test_names(log), "by_job": tests_by_job(log)}
-    cache.save("attempt-failures", key, data)
+    by_step = _step_tests(log)
+    if by_step.keys() != names:
+        return None
+    by_job = {job["name"]: _job_tests(steps, by_step[job["name"]]) for job, steps in zip(failed, inventory, strict=True)}
+    if any(tests is None for tests in by_job.values()):
+        return None
+    data = {"tests": test_names(log), "by_job": by_job}
+    if exact:
+        cache.save("attempt-failures", key, data)
     return data
 
 
