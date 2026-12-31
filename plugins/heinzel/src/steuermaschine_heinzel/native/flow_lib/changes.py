@@ -18,6 +18,7 @@ Line = Mapping[str, Any]
 ORDER = {name: index for index, name in enumerate(record.STATIONS)}
 TRUNKS = ("main", "master")  # an agent there works on no change of its own
 BRIEF = 60.0  # passed through a station faster than this: no stop there
+OPEN_NOTE_SECONDS = 60.0  # the local ship note can follow GitHub's opening timestamp by a few seconds
 KINDS = {"bug": "bug", "feature": "feature"}
 REPOS = {"plugin": "plugins", "sm": "sm", "apple": "apple", "management": "management", "core": "core"}  # the label of an issue: the word here
 MERGED_LABEL = re.compile(r"^merged-(\d+)$")
@@ -38,6 +39,7 @@ class PullStep:
 @dataclass
 class PullDetails:
     repository: str = ""  # the full identity of the named PR, never its display alias
+    identified_opening: tuple[str, float] | None = None
     branch: str = ""
     sha: str = ""
     says: str = ""
@@ -250,11 +252,18 @@ class Collection:
         change.repo, change.pr, change.ended = *pr, None
         change.branch, change.sha, change.says, change.last = details.branch, details.sha, details.says, details.last
         change.release = change.release or RELEASE.match(str(row.get("title"))) is not None
-        if row.get("title"):
+        if title := str(row.get("title") or ""):
             full = str(row.get("pr_repository") or "").lower()
-            details.repository = full if "/" in full and names.word(full) == repo else ""
+            opening = details.identified_opening
+            duplicate_ship_note = (
+                not full and step == "review" and row.get("branch") and sha and opening is not None
+                and title == opening[0] and 0 <= at - opening[1] <= OPEN_NOTE_SECONDS
+            )
+            if not duplicate_ship_note:
+                details.repository = full if "/" in full and names.word(full) == repo else ""
+                details.identified_opening = (title, at) if details.repository and step == "review" else None
             if not change.bead:
-                self._title(change, str(row["title"]))
+                self._title(change, title)
         change.pr_repository = details.repository
         self._branch(change, row)
         details.branch = change.branch

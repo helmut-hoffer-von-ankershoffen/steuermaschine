@@ -150,9 +150,15 @@ def test_flow_keeps_a_foreign_card_unknown_after_its_repository_is_removed(tmp_p
     # The canonical PR with that number opened before the ordinary two-day catch-up window.
     canonical = pr(flow_kit.CORE, 42, "chore: dependency updates", 72, True)
     ongoing = pr(flow_kit.CORE, 43, "chore: ongoing packages", 96, True)
-    legacy_ongoing = record.line_of("review", ago(96), {"repo": "core", "pr": 43, "title": ongoing["title"]})
-    record.append([legacy_ongoing])
-    refreshed = refresh(canonical, ongoing)
+    legacy_ongoing = record.line_of("review", ago(96) + 15, {
+        "repo": "core", "pr": 43, "title": ongoing["title"], "branch": "chore/ongoing", "sha": "abcdef1",
+    })
+    older = pr(flow_kit.CORE, 44, "chore: identical title", 96, True)
+    possibly_foreign = record.line_of("review", ago(96) + 3_600, {
+        "repo": "core", "pr": 44, "title": older["title"], "branch": "chore/other", "sha": "abcdef2",
+    })
+    record.append([legacy_ongoing, possibly_foreign])
+    refreshed = refresh(canonical, ongoing, older)
 
     before_proof = json.loads(run(tmp_path, "--format", "json", "flow"))
     assert find(before_proof, pr=42)["author_is_bot"] is None
@@ -160,7 +166,7 @@ def test_flow_keeps_a_foreign_card_unknown_after_its_repository_is_removed(tmp_p
 
     # An identified source can backfill a previously shortened entry without duplicating its visible stop.
     new = catch_up.missing(refreshed, record.lines())
-    assert {row["pr"] for row in new} == {42, 43}
+    assert {row["pr"] for row in new} == {42, 43, 44}
     record.append(new)
     assert catch_up.missing(refreshed, record.lines()) == []
     after_proof = json.loads(run(tmp_path, "--format", "json", "flow"))
@@ -168,6 +174,7 @@ def test_flow_keeps_a_foreign_card_unknown_after_its_repository_is_removed(tmp_p
     assert foreign_card["title"] == "foreign renderer" and foreign_card["author_is_bot"] is None
     live_card = find(after_proof, pr=43)
     assert live_card["author_is_bot"] is True and len(live_card["trail"]) == 1
+    assert find(after_proof, pr=44)["author_is_bot"] is None
     assert all("pr_repository" not in item for item in after_proof["items"])
 
 
