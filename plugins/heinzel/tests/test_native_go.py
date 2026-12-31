@@ -206,6 +206,51 @@ def test_running_candidate_names_only_measured_recent_ci_times():
     assert "median 17 min over 5 runs" in waiting(history(1, 50), history(6, 32), *sample, history(5, 6), history(3, 5))
 
 
+def test_candidate_history_survives_a_busy_repository(monkeypatch):
+    monkeypatch.setattr(probes.core_facts, "ci_file", lambda: "ci.yml")
+
+    class History:
+        repo = "org/core"
+
+        def gh_json(self, args, timeout):
+            assert timeout <= 10
+            assert args[args.index("--status") + 1] == "completed"
+            assert "updatedAt" in args[args.index("--json") + 1]
+            limit = int(args[args.index("-L") + 1])
+            workflow = args[args.index("--workflow") + 1]
+            if workflow == "candidate.yml":
+                return cuts[:limit]
+            assert workflow == "ci.yml"
+            return [*unrelated, *release][:limit]
+
+    release = [{**run_row(day, f"release/v0.9.{day}"), "createdAt": f"2026-10-{day:02}T08:00:00Z",
+                "updatedAt": f"2026-10-{day:02}T08:{8+day*2:02}:00Z"} for day in range(1, 6)]
+    cuts = [{**row, "headBranch": "main", "workflowName": "Candidate"} for row in release]
+    unrelated = [run_row(i, branch="main") for i in range(130, 9, -1)]
+    active = run_row(205, "release/v0.9.40", "in_progress", None)
+    sample = state(prs=[pr_row(9, branch="release/v0.9.40")], runs=[active, *unrelated[:59]])
+    probes.collect_times(History(), sample)
+    assert "median 14 min over 5 runs" in rules.decide(sample, NOW)["waiting"]
+    # The current timer cuts on main. These are a separate workflow, never mixed with release-branch CI.
+    sample = state(runs=[{**active, "headBranch": "main", "workflowName": "Candidate"}])
+    probes.collect_times(History(), sample)
+    assert "Candidate build running (median 14 min over 5 runs)" in rules.decide(sample, NOW)["facts"]
+    cuts = cuts[:2]
+    probes.collect_times(History(), sample)
+    assert "Candidate build running" in rules.decide(sample, NOW)["facts"]
+
+    def offline(*args, **kw):
+        raise RuntimeError("no run history")
+
+    monkeypatch.setattr(History, "gh_json", offline)
+    probes.collect_times(History(), sample)
+    assert sample["cut_times"] == {"unknown": "no run history"}
+    assert "Candidate build running" in rules.decide(sample, NOW)["facts"]
+    quiet = state()
+    probes.collect_times(History(), quiet)
+    assert "cut_times" not in quiet and "release_times" not in quiet
+
+
 def test_candidate_main_and_queue_phases():
     failed = rules.decide(state(prs=[pr_row(9, branch="release/v0.9.40")], runs=[run_row(1), run_row(5, branch="release/v0.9.40", conclusion="failure")]), NOW)
     assert failed["kind"] == "candidate-failed" and failed["next"] == "sm ci why 5" and failed["then"].endswith("sm release drop 0.9.40")

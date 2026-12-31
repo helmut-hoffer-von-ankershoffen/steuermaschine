@@ -27,7 +27,7 @@ from ..queue_lib import core_facts, hzlib
 from ..release_lib import rc
 from ..release_lib.versions import RC_SUFFIX
 from . import legacy
-from .decide import unknown
+from .decide import candidate_run, durations, unknown
 
 
 @dataclass
@@ -393,6 +393,32 @@ def probe_focus(w: World) -> list[Any]:
 
 
 # ---------------------------------------------------------------- all of them, under one deadline
+def collect_times(w: World, state: dict) -> None:
+    """Ask only for a running candidate's own history. gh pages through the workflow, independently of other traffic."""
+    inventory = state.get("active_runs") or {}
+    active = inventory.get("runs") if isinstance(inventory, dict) else None
+    if not isinstance(active, list):
+        return
+    for cut, key in ((False, "release_times"), (True, "cut_times")):
+        if not any(candidate_run(row, cut=cut) for row in active):
+            continue
+        try:
+            # GitHub has no release-branch prefix filter. Bound that scan and never imply it was exhaustive.
+            limit = 20 if cut else 300
+            workflow = rc.CUT_WORKFLOW if cut else core_facts.ci_file()
+            rows = w.gh_json(["run", "list", "-R", w.repo, "--workflow", workflow, "--status", "completed",
+                              "-L", str(limit), "--json", "databaseId,headBranch,status,conclusion,workflowName,createdAt,updatedAt"],
+                             timeout=10)
+            if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+                raise RuntimeError("unreadable candidate history")
+            sample = durations(rows, cut=cut)
+            if len(rows) >= limit and len(sample) < 5:
+                raise RuntimeError("candidate history incomplete")
+            state[key] = sample
+        except Exception as exc:
+            state[key] = unknown(exc)
+
+
 def collect(w: World, live: bool = False, budget: float | None = None) -> dict[str, Any]:
     """Run every probe in parallel under one deadline; a late or failing probe becomes {'unknown': why}."""
     budget = float(budget or setting(w, "go_budget_seconds", 18))
@@ -430,6 +456,7 @@ def collect(w: World, live: bool = False, budget: float | None = None) -> dict[s
         state["main_workload"] = probe_main_workload(w, state)
     except Exception as exc:
         state["main_workload"] = unknown(exc)
+    collect_times(w, state)
     return state
 
 
